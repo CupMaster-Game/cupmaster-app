@@ -2,6 +2,13 @@ import { cn } from '@/lib/cn';
 import { Shield } from 'lucide-react';
 import { useState } from 'react';
 
+// Bump to make every browser and the CDN fetch the crests again. A missing file
+// is served as the app's index.html with a 4-hour cache, so a crest requested
+// before it was deployed stays "missing" in caches until this URL changes.
+// v2: UCL 2026/27 club crests, first deployed after the pages already asked
+// for them.
+const CREST_VERSION = 2;
+
 interface TeamCrestProps {
   logo: string;
   name: string;
@@ -32,7 +39,7 @@ export function TeamCrest({ logo, name, className }: TeamCrestProps) {
   }
   return (
     <img
-      src={`/assets/team-logos/${logo}`}
+      src={`/assets/team-logos/${logo}?v=${String(CREST_VERSION)}`}
       alt={name}
       className={cn('shrink-0 object-contain', className)}
       onError={() => {
