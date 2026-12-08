@@ -9,6 +9,7 @@ import {
 } from '../constants.ts';
 import { withTransaction } from '../db/index.ts';
 import {
+  countPendingStartedMatchPredictions,
   fetchPreviousTournamentResult,
   fetchTopRankedPlayers,
   fetchTournamentRevenue,
@@ -69,6 +70,16 @@ export function getPrivateKey(): `0x${string}` {
 export async function processTournamentTick(): Promise<string | null> {
   const tournament = await findOldestUnprocessedTournament();
   if (!tournament) return null;
+
+  // Wait for every predicted match that has kicked off to have its result.
+  const pending = await countPendingStartedMatchPredictions(tournament.tournament_id);
+  if (pending > 0) {
+    console.warn(
+      `process-tournament: tournament ${tournament.tournament_id} ended but ${String(pending)} ` +
+        `match prediction(s) await a result; payout waits`
+    );
+    return null;
+  }
 
   // SEED is fetched once and cached. Doing it before opening the transaction
   // keeps the RPC call out of the transaction's lock window.

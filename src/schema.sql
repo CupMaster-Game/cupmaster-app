@@ -5,6 +5,59 @@
 -- Insert only design, no updates or deletes (except user_numbers and fixture_live_results )
 -- All IDs are k-orderd 63 bit (42-bit ms timestamp | 21-bit random)
 
+-- ============================================================
+-- Functions
+-- ============================================================
+
+-- ID generation function (k-ordered, 63-bit, with 42-bit ms timestamp and 21-bit random)
+CREATE OR REPLACE FUNCTION generate_id() RETURNS bigint AS $$
+DECLARE
+  ts bigint;
+  rand bigint;
+BEGIN
+  ts := (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint & x'3ffffffffff'::bigint;
+  rand := floor(random() * 2097152)::bigint; -- 2^21
+  RETURN (ts << 21) | rand;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Function to extract timestamp from ID
+CREATE OR REPLACE FUNCTION date_from_id(id bigint) RETURNS timestamptz AS $$
+BEGIN
+  RETURN to_timestamp((id >> 21) / 1000.0);
+END;
+$$ LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE;
+
+-- Function to generate ID from a given timestamp (for backfilling old records with correct ID ordering)
+CREATE OR REPLACE FUNCTION generate_id_at(ts timestamptz) RETURNS bigint AS $$
+DECLARE
+  ms bigint;
+  rand bigint;
+BEGIN
+  ms := (EXTRACT(EPOCH FROM ts) * 1000)::bigint & x'3ffffffffff'::bigint;
+  rand := floor(random() * 2097152)::bigint;
+  RETURN (ms << 21) | rand;
+END;
+$$ LANGUAGE plpgsql STRICT;
+
+-- Deterministic version of generate_id_at this is used for range queries.
+-- WHERE id >= generate_id_at('2025-01-01'::timestamptz)          -- rand = 0
+--   AND id <  generate_id_at('2025-02-01'::timestamptz, true);   -- rand = max (2097151)
+CREATE OR REPLACE FUNCTION generate_id_at_det(ts timestamptz, max_val boolean DEFAULT false) RETURNS bigint AS $$
+DECLARE
+  ms bigint;
+  rand bigint;
+BEGIN
+  ms := (EXTRACT(EPOCH FROM ts) * 1000)::bigint & x'3ffffffffff'::bigint;
+  rand := CASE WHEN max_val THEN 2097151 ELSE 0 END;
+  RETURN (ms << 21) | rand;
+END;
+$$ LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE;
+
+-- ============================================================
+-- Tables
+-- ============================================================
+
 -- Users (no-update)
 CREATE TABLE users (
     user_id      BIGINT      DEFAULT generate_id() PRIMARY KEY,
@@ -22,33 +75,76 @@ CREATE TABLE user_mutable_data (
     is_banned       BOOLEAN   NOT NULL DEFAULT FALSE
 );
 
--- Teams (Countries) (no-update, static data)
-CREATE TABLE teams  (
-    team_id      BIGINT      DEFAULT generate_id() PRIMARY KEY,
-    api_team_id  INTEGER     NOT NULL UNIQUE, -- team.id from API
-    team_name    TEXT        NOT NULL CHECK (char_length(team_name) >= 3 AND char_length(team_name) <= 50),
-    country_code TEXT        NOT NULL, -- team.code (3-letter, e.g. "BRA")
-    logo         TEXT        NOT NULL, -- team.logo
-    group_name   TEXT        NOT NULL  -- standings[].group ("Group A" .. "Group L")
+-- Football competitions (World Cup 2026, UCL 2026/27, ...) (no-update, static data)
+-- The current competition is the row with the latest current_from that has
+-- already passed (env CURRENT_COMPETITION_CODE overrides). Each competition owns
+-- the match-number block match_number_base+1 .. match_number_base+9999, so
+-- match_number stays globally unique and predictions keep pointing at it.
+CREATE TABLE competitions (
+    competition_id        BIGINT      DEFAULT generate_id() PRIMARY KEY,
+    code                  TEXT        NOT NULL UNIQUE,  -- 'wc-2026', 'ucl-2026-27'
+    name                  TEXT        NOT NULL,         -- shown in page headers
+    format                TEXT        NOT NULL CHECK (format IN ('groups_knockout', 'league_knockout')),
+    team_type             TEXT        NOT NULL CHECK (team_type IN ('national', 'club')),
+    data_source           TEXT        NOT NULL CHECK (data_source IN ('api-football', 'uefa')),
+    source_competition_id TEXT        NOT NULL,         -- api-football league id / UEFA competitionId
+    source_season         TEXT        NOT NULL,         -- api-football season / UEFA seasonYear
+    match_number_base     INTEGER     NOT NULL UNIQUE CHECK (match_number_base >= 0 AND match_number_base % 10000 = 0),
+    prediction_types      INT[]       NOT NULL,         -- game types this competition offers
+    starts_at             TIMESTAMPTZ NOT NULL,         -- first kickoff we show
+    ends_at               TIMESTAMPTZ NOT NULL,         -- final
+    current_from          TIMESTAMPTZ NOT NULL UNIQUE   -- becomes the current competition at this time
 );
 
--- Matches (time and venue_city should be used for matching with fixtures) (no-update, static data)
+-- Teams (countries and clubs) (no-update, static data). One row per team across
+-- all competitions; membership and group live in competition_teams.
+CREATE TABLE teams  (
+    team_id      BIGINT      DEFAULT generate_id() PRIMARY KEY,
+    api_team_id  INTEGER     NOT NULL, -- team id in `source`
+    team_name    TEXT        NOT NULL CHECK (char_length(team_name) >= 3 AND char_length(team_name) <= 50),
+    country_code TEXT        NOT NULL, -- 3-letter code ("BRA"; club code such as "LIV" for clubs)
+    logo         TEXT        NOT NULL, -- file name under assets/team-logos/
+    group_name   TEXT,                 -- DEPRECATED: use competition_teams.group_name
+    source       TEXT        NOT NULL DEFAULT 'api-football' CHECK (source IN ('api-football', 'uefa')),
+    team_type    TEXT        NOT NULL DEFAULT 'national'     CHECK (team_type IN ('national', 'club')),
+    UNIQUE (source, api_team_id)
+);
+
+-- Team membership in a competition (no-update, static data)
+CREATE TABLE competition_teams (
+    competition_id BIGINT NOT NULL REFERENCES competitions(competition_id),
+    team_id        BIGINT NOT NULL REFERENCES teams(team_id),
+    group_name     TEXT,   -- 'Group A'..'Group L' for the World Cup; NULL for the UCL league phase
+    PRIMARY KEY (competition_id, team_id)
+);
+
+-- Matches of every competition. match_number is the global id of a match
+-- (World Cup 1..104, UCL 2026/27 10001..). Rows are upserted by the sync job by
+-- (competition_id, source_match_id); match_time and venue_* are updated only
+-- before kickoff (the prediction lock reads match_time).
 CREATE TABLE match_schedules (
-    match_number   INTEGER     PRIMARY KEY,    -- 1..104 (world cup matches ordered by date)
-    match_time     TIMESTAMPTZ NOT NULL,
-    round_type     TEXT        NOT NULL CHECK (round_type IN ('group', 'knockout')), -- derived from league.round
-    round          TEXT        NOT NULL,       -- league.round ("Group Stage - 1", "Round of 16", ...)
-    venue_name     TEXT        NOT NULL,       -- venue.name from API
-    venue_city     TEXT        NOT NULL        -- venue.city from API
+    match_number           INTEGER     PRIMARY KEY,
+    match_time             TIMESTAMPTZ NOT NULL,
+    round_type             TEXT        NOT NULL CHECK (round_type IN ('group', 'league', 'knockout')),
+    round                  TEXT        NOT NULL,       -- "Group Stage - 1", "League Phase - Matchday 6", "Round of 16", ...
+    venue_name             TEXT        NOT NULL,
+    venue_city             TEXT        NOT NULL,
+    competition_id         BIGINT      NOT NULL REFERENCES competitions(competition_id),
+    source_match_id        TEXT,                       -- match id in the competition's data source
+    matchday               SMALLINT,                   -- league-phase matchday (1..8)
+    leg                    SMALLINT    CHECK (leg IN (1, 2)), -- NULL for single matches (league, final, World Cup)
+    first_leg_match_number INTEGER     REFERENCES match_schedules(match_number) -- set on second legs
 );
 
 -- Fixtures (no-update)
 CREATE TABLE fixtures (
     fixture_id      BIGINT      DEFAULT generate_id() PRIMARY KEY,
-    api_fixture_id  INTEGER     NOT NULL UNIQUE,  -- API fixture.id
-    match_number    INTEGER     NOT NULL REFERENCES match_schedules(match_number),
+    api_fixture_id  INTEGER     NOT NULL,         -- match id in `source`
+    match_number    INTEGER     NOT NULL UNIQUE REFERENCES match_schedules(match_number), -- one fixture per schedule row
     team1_id        BIGINT      NOT NULL REFERENCES teams(team_id), -- home team on the API
-    team2_id        BIGINT      NOT NULL REFERENCES teams(team_id)  -- away team on the API
+    team2_id        BIGINT      NOT NULL REFERENCES teams(team_id), -- away team on the API
+    source          TEXT        NOT NULL DEFAULT 'api-football' CHECK (source IN ('api-football', 'uefa')),
+    UNIQUE (source, api_fixture_id)
 );
 
 -- Fixtures (no-update) (inserted when the match is completed)
@@ -74,12 +170,13 @@ CREATE TABLE fixture_live_results (
     last_updated       TIMESTAMPTZ NOT NULL
 );
 
--- Group-stage standings, one row per team, refreshed from the football API
+-- Standings, one row per team per competition, refreshed from the data source
 -- after matches finish (updateable) (recreateable summary → HOT-update friendly).
--- group_name is not stored here; it is derived by joining teams. `rank` is the
--- team's position within its group.
+-- group_name is not stored here; it is derived by joining competition_teams.
+-- `rank` is the team's position within its group (World Cup) or in the single
+-- league table (UCL, 1..36).
 CREATE TABLE team_standings (
-    team_id        BIGINT      PRIMARY KEY REFERENCES teams(team_id),
+    team_id        BIGINT      NOT NULL REFERENCES teams(team_id),
     rank           INT         NOT NULL CHECK (rank > 0),
     played         INT         NOT NULL DEFAULT 0 CHECK (played >= 0),
     win            INT         NOT NULL DEFAULT 0 CHECK (win >= 0),
@@ -89,7 +186,9 @@ CREATE TABLE team_standings (
     goals_against  INT         NOT NULL DEFAULT 0 CHECK (goals_against >= 0),
     goals_diff     INT         NOT NULL DEFAULT 0,
     points         INT         NOT NULL DEFAULT 0 CHECK (points >= 0),
-    last_updated   TIMESTAMPTZ NOT NULL
+    last_updated   TIMESTAMPTZ NOT NULL,
+    competition_id BIGINT      NOT NULL REFERENCES competitions(competition_id),
+    PRIMARY KEY (competition_id, team_id)
 ) WITH (fillfactor = 80);
 
 -- tournaments (no-update)
@@ -242,61 +341,14 @@ CREATE TABLE user_numbers (
 -- ============================================================
 
 CREATE INDEX ON game_plays (user_id, tournament_id);
+CREATE UNIQUE INDEX match_schedules_source_match_uq
+  ON match_schedules (competition_id, source_match_id) WHERE source_match_id IS NOT NULL;
+CREATE INDEX match_schedules_competition_time_idx ON match_schedules (competition_id, match_time);
 CREATE INDEX ON energy_issuance (user_id);
 CREATE INDEX ON user_items (user_id);
 CREATE INDEX ON user_payouts (user_id);
 -- For user_mutable_data, we will often query the latest record for a user, so we index by user_id and user_change_id desc to optimize that query
 CREATE INDEX idx_user_mutable_data_latest ON user_mutable_data (user_id, user_change_id DESC);
-
--- ============================================================
--- Functions
--- ============================================================
-
--- ID generation function (k-ordered, 63-bit, with 42-bit ms timestamp and 21-bit random)
-CREATE OR REPLACE FUNCTION generate_id() RETURNS bigint AS $$
-DECLARE
-  ts bigint;
-  rand bigint;
-BEGIN
-  ts := (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint & x'3ffffffffff'::bigint;
-  rand := floor(random() * 2097152)::bigint; -- 2^21
-  RETURN (ts << 21) | rand;
-END;
-$$ LANGUAGE plpgsql;
-
--- Function to extract timestamp from ID
-CREATE OR REPLACE FUNCTION date_from_id(id bigint) RETURNS timestamptz AS $$
-BEGIN
-  RETURN to_timestamp((id >> 21) / 1000.0);
-END;
-$$ LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE;
-
--- Function to generate ID from a given timestamp (for backfilling old records with correct ID ordering)
-CREATE OR REPLACE FUNCTION generate_id_at(ts timestamptz) RETURNS bigint AS $$
-DECLARE
-  ms bigint;
-  rand bigint;
-BEGIN
-  ms := (EXTRACT(EPOCH FROM ts) * 1000)::bigint & x'3ffffffffff'::bigint;
-  rand := floor(random() * 2097152)::bigint;
-  RETURN (ms << 21) | rand;
-END;
-$$ LANGUAGE plpgsql STRICT;
-
--- Deterministic version of generate_id_at this is used for range queries.
--- WHERE id >= generate_id_at('2025-01-01'::timestamptz)          -- rand = 0
---   AND id <  generate_id_at('2025-02-01'::timestamptz, true);   -- rand = max (2097151)
-CREATE OR REPLACE FUNCTION generate_id_at_det(ts timestamptz, max_val boolean DEFAULT false) RETURNS bigint AS $$
-DECLARE
-  ms bigint;
-  rand bigint;
-BEGIN
-  ms := (EXTRACT(EPOCH FROM ts) * 1000)::bigint & x'3ffffffffff'::bigint;
-  rand := CASE WHEN max_val THEN 2097151 ELSE 0 END;
-  RETURN (ms << 21) | rand;
-END;
-$$ LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE;
-
 
 -- ============================================================
 -- Views

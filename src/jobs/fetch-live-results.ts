@@ -1,129 +1,93 @@
-import config from '../config.ts';
+import { getCurrentCompetition, isCompetitionActive } from '../db/competitions.ts';
 import {
   getLiveCandidateFixtures,
   insertFixtureResultIfAbsent,
   upsertLiveResultIfChanged,
 } from '../db/fixtures.ts';
+import { sourceFor } from '../sources/index.ts';
 
 // Run cadence — index.ts schedules this with maintainAsyncJob. Runs every
 // minute, but returns immediately (no API call) when no match is in the live
 // window, so off-match-day minutes are nearly free.
 export const FETCH_LIVE_RESULTS_INTERVAL_MS = 60 * 1000;
 
-// api-sports caps the ?ids= filter at 20 fixtures per request.
-const MAX_IDS_PER_REQUEST = 20;
-
-// api-sports status.short -> fixture_live_results.status_short
-// (CHECK allows: NS, 1H, HT, 2H, ET, P, FT). Finished states collapse to FT.
-// Statuses absent here (PST/CANC/SUSP/INT/ABD/...) aren't recorded.
-const LIVE_STATUS_MAP: Record<string, string> = {
-  NS: 'NS',
-  '1H': '1H',
-  HT: 'HT',
-  '2H': '2H',
-  ET: 'ET',
-  BT: 'ET', // break time before/within extra time
-  P: 'P',
-  FT: 'FT',
-  AET: 'FT',
-  PEN: 'FT',
-};
-
-// api-sports statuses that mean the match is over.
-// fixture_results.status_short CHECK allows exactly: FT, AET, PEN.
-const FINISHED_STATUSES = new Set(['FT', 'AET', 'PEN']);
-
-interface ApiLiveFixture {
-  fixture: { id: number; status: { short: string } };
-  goals: { home: number | null; away: number | null };
-  // score.penalty holds the shootout result for PEN matches; null otherwise.
-  score: { penalty: { home: number | null; away: number | null } };
-}
-
-async function fetchApiFixturesByIds(ids: number[]): Promise<ApiLiveFixture[]> {
-  const url = new URL('/fixtures', config.FOOTBALL_DATA_API_BASE_URL);
-  url.searchParams.set('ids', ids.join('-'));
-  const res = await fetch(url, {
-    headers: { 'x-apisports-key': config.FOOTBALL_DATA_API_KEY },
-  });
-  if (!res.ok) {
-    throw new Error(`GET ${url.pathname} -> HTTP ${String(res.status)}: ${await res.text()}`);
-  }
-  const json = (await res.json()) as { response: ApiLiveFixture[]; errors?: unknown };
-  const errs = json.errors;
-  const hasErrors = Array.isArray(errs)
-    ? errs.length > 0
-    : typeof errs === 'object' && errs !== null && Object.keys(errs).length > 0;
-  if (hasErrors) {
-    throw new Error(`GET ${url.pathname} -> API errors: ${JSON.stringify(errs)}`);
-  }
-  return json.response;
-}
+// A match this long past kickoff without a final result gets a warning, so a
+// missing result is spotted the same evening (scripts/insert-match-result.ts
+// fills it in by hand).
+const OVERDUE_AFTER_MS = 3 * 60 * 60 * 1000;
+const warnedOverdue = new Set<string>();
 
 /**
- * Polls api-football for the score/status of any fixture in the live window
- * (±2h of kickoff, not yet finalised). For each fixture it refreshes the
- * `fixture_live_results` row when the data changed, and writes the final
- * `fixture_results` row once the match is over. When no fixture is in the
- * window the job skips the API call entirely.
+ * Polls the current competition's source for the score/status of every
+ * fixture in the live window (±4h of kickoff, not yet finalised). For each one
+ * it refreshes the `fixture_live_results` row when the data changed, and writes
+ * the final `fixture_results` row once the match is over. When no fixture is in
+ * the window the job skips the source call entirely.
  */
 export async function runFetchLiveResultsJob(): Promise<void> {
-  const candidates = await getLiveCandidateFixtures();
+  const competition = await getCurrentCompetition();
+  if (!competition || !isCompetitionActive(competition)) return;
+
+  const candidates = await getLiveCandidateFixtures(competition.competition_id);
   if (candidates.length === 0) return; // no live (or about-to-start) match → skip
 
-  const fixtureIdByApiId = new Map(candidates.map((c) => [c.api_fixture_id, c.fixture_id]));
-  const apiIds = [...fixtureIdByApiId.keys()];
+  const bySourceId = new Map(candidates.map((c) => [String(c.api_fixture_id), c]));
+  const matches = await sourceFor(competition).fetchMatchesByIds([...bySourceId.keys()]);
+  const finished = new Set<string>();
 
-  for (let i = 0; i < apiIds.length; i += MAX_IDS_PER_REQUEST) {
-    const batch = apiIds.slice(i, i + MAX_IDS_PER_REQUEST);
-    const apiFixtures = await fetchApiFixturesByIds(batch);
+  for (const m of matches) {
+    const candidate = bySourceId.get(m.sourceMatchId);
+    if (!candidate) continue;
 
-    for (const fx of apiFixtures) {
-      const fixtureId = fixtureIdByApiId.get(fx.fixture.id);
-      if (!fixtureId) continue;
-
-      const apiStatus = fx.fixture.status.short;
-      const liveStatus = LIVE_STATUS_MAP[apiStatus];
-      if (!liveStatus) continue; // postponed / cancelled / suspended — nothing to record
-
-      // Goals are null until kickoff; treat as 0-0.
-      const team1Score = fx.goals.home ?? 0;
-      const team2Score = fx.goals.away ?? 0;
-
+    if (m.live) {
       const changed = await upsertLiveResultIfChanged(
-        fixtureId,
-        liveStatus,
-        team1Score,
-        team2Score
+        candidate.fixture_id,
+        m.live.status,
+        m.live.team1,
+        m.live.team2
       );
       if (changed) {
         console.log(
-          `fetch-live-results: fixture ${String(fx.fixture.id)} ${liveStatus} ${String(team1Score)}-${String(team2Score)}`
+          `fetch-live-results: match ${String(candidate.match_number)} ${m.live.status} ` +
+            `${String(m.live.team1)}-${String(m.live.team2)}`
         );
       }
+    }
 
-      if (FINISHED_STATUSES.has(apiStatus)) {
-        // Only shootout-decided matches carry a penalty score.
-        const team1Penalty = apiStatus === 'PEN' ? (fx.score.penalty.home ?? null) : null;
-        const team2Penalty = apiStatus === 'PEN' ? (fx.score.penalty.away ?? null) : null;
-        const inserted = await insertFixtureResultIfAbsent(
-          fixtureId,
-          apiStatus,
-          team1Score,
-          team2Score,
-          team1Penalty,
-          team2Penalty
+    if (m.final) {
+      finished.add(m.sourceMatchId);
+      const { status, team1, team2, team1Penalty, team2Penalty } = m.final;
+      const inserted = await insertFixtureResultIfAbsent(
+        candidate.fixture_id,
+        status,
+        team1,
+        team2,
+        team1Penalty,
+        team2Penalty
+      );
+      if (inserted) {
+        const pens =
+          team1Penalty !== null && team2Penalty !== null
+            ? ` (pens ${String(team1Penalty)}-${String(team2Penalty)})`
+            : '';
+        console.log(
+          `fetch-live-results: match ${String(candidate.match_number)} FINAL ${status} ` +
+            `${String(team1)}-${String(team2)}${pens}`
         );
-        if (inserted) {
-          const penaltySuffix =
-            team1Penalty !== null && team2Penalty !== null
-              ? ` (pens ${String(team1Penalty)}-${String(team2Penalty)})`
-              : '';
-          console.log(
-            `fetch-live-results: fixture ${String(fx.fixture.id)} FINAL ${apiStatus} ${String(team1Score)}-${String(team2Score)}${penaltySuffix}`
-          );
-        }
       }
+    }
+  }
+
+  const now = Date.now();
+  for (const c of candidates) {
+    if (finished.has(String(c.api_fixture_id)) || warnedOverdue.has(c.fixture_id)) continue;
+    if (now - c.match_time.getTime() > OVERDUE_AFTER_MS) {
+      warnedOverdue.add(c.fixture_id);
+      console.warn(
+        `fetch-live-results: WARNING match ${String(c.match_number)} (${competition.code}) is ` +
+          `over 3h past kickoff without a final result; check the source or run ` +
+          `scripts/insert-match-result.ts`
+      );
     }
   }
 }

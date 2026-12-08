@@ -12,8 +12,13 @@ const configSchema = z.object({
   DATABASE_URL: z.string().min(1),
   ENCRYPTED_PASS: z.string().min(1, 'ENCRYPTED_PASS is required'),
   ENCRYPTED_SIGNER_PRIVATE_KEY: z.string().min(1, 'ENCRYPTED_SIGNER_PRIVATE_KEY is required'),
-  FOOTBALL_DATA_API_KEY: z.string().min(1, 'FOOTBALL_DATA_API_KEY is required'),
+  // api-football serves only the finished World Cup 2026; the key is no longer
+  // active, so it is optional. The api-football source throws when it's empty.
+  FOOTBALL_DATA_API_KEY: z.string().default(''),
   FOOTBALL_DATA_API_BASE_URL: z.string().default('https://v3.football.api-sports.io'),
+  // Overrides the time-based choice of the current competition (competitions.code),
+  // e.g. "wc-2026" while staging the next competition.
+  CURRENT_COMPETITION_CODE: z.string().optional(),
 });
 
 interface ConfigValues {
@@ -27,6 +32,7 @@ interface ConfigValues {
   ENCRYPTED_SIGNER_PRIVATE_KEY: string;
   FOOTBALL_DATA_API_KEY: string;
   FOOTBALL_DATA_API_BASE_URL: string;
+  CURRENT_COMPETITION_CODE: string | undefined;
   siweDomains: string[];
 }
 
@@ -38,8 +44,11 @@ if (!parsed.success) {
   process.exit(1);
 }
 
+const currentCompetitionCode = parsed.data.CURRENT_COMPETITION_CODE?.trim();
+
 const config: ConfigValues = {
   ...parsed.data,
+  CURRENT_COMPETITION_CODE: currentCompetitionCode === '' ? undefined : currentCompetitionCode,
   siweDomains: parsed.data.SIWE_DOMAINS.split(',').map((d) => d.trim()),
 };
 

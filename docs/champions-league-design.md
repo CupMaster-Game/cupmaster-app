@@ -317,16 +317,16 @@ We tested all four on 2 Dec 2026. The match feed has 144 league-phase matches (9
 | `id` | `match_schedules.source_match_id`, `fixtures.api_fixture_id` with `source = 'uefa'` |  |
 | `kickOffTime.dateTime` | `match_schedules.match_time` | Updated while the match is UPCOMING |
 | `round.mode` GROUP / KNOCK\_OUT / FINAL | `round_type` league / knockout / knockout |  |
-| `round.metaData.name`, `matchday.sequenceNumber` | `round`, `matchday` | e.g. "League Phase - Matchday 6" |
-| `type` FIRST\_LEG / SECOND\_LEG / SINGLE | `leg` 1 / 2 / NULL |  |
+| `round.metaData.name`, `matchday.sequenceNumber` | `round`, `matchday` | e.g. "League Phase - Matchday 6". `matchday` is stored for the league phase only: knockout matchdays run MD9–MD17 and the final's `sequenceNumber` is 1 |
+| `type` FIRST\_LEG / SECOND\_LEG / GROUP\_STAGE / SINGLE | `leg` 1 / 2 / NULL / NULL | League matches are GROUP\_STAGE; only the final is SINGLE |
 | `relatedMatches[0].id` on a second leg | `first_leg_match_number` | Looked up through `source_match_id` |
 | `stadium.translations.name.EN`, `stadium.city.translations.name.EN` | `venue_name`, `venue_city` |  |
 | `homeTeam.id`, `awayTeam.id` | `fixtures.team1_id`, `team2_id` | The fixture row is created only when neither side `isPlaceHolder` |
 | `internationalName`, `teamCode`, `logoUrl` | `teams.team_name`, `country_code`, `logo` | `logo = 'uefa-<id>.png'`, so it cannot collide with api-football file names |
 | `score.total` | `team1_score`, `team2_score` | Includes extra time |
 | `score.penalty` | `team1_penalty`, `team2_penalty` | Only on a second leg or the final. UEFA repeats tie data on both legs. |
-| League match or first leg: always FT. Second leg or final: PEN if `score.penalty` is set; AET if `winner.match.reason` or `winner.aggregate.reason` is `WIN_ON_EXTRA_TIME`; else FT. | `fixture_results.status_short` | UEFA repeats the aggregate reason on both legs: Galatasaray's 5–2 first-leg win over Juventus carries `WIN_ON_EXTRA_TIME`. |
-| `status` UPCOMING / LIVE / FINISHED | `fixture_live_results`, `fixture_results` | The live minute and phase fields still need to be checked on a live matchday |
+| League match or first leg: always FT. Second leg or final: PEN if `score.penalty` is set; AET if `score.regular` differs from `score.total`, or the deciding reason (`winner.aggregate.reason` on a second leg, `winner.match.reason` on the final) is `WIN_ON_EXTRA_TIME`; else FT. | `fixture_results.status_short` | UEFA repeats the aggregate reason on both legs: Galatasaray's 5–2 first-leg win over Juventus carries `WIN_ON_EXTRA_TIME`. `winner.match.reason` does not flag extra time: Juventus 3–2 Galatasaray (3–0 after 90 minutes) says `WIN_REGULAR`. Checked against all 2025/26 knockout matches on 8 Dec 2026. |
+| `status` UPCOMING / LIVE / FINISHED, live `phase` | `fixture_live_results`, `fixture_results` | `phase` is mapped by keyword (PENALT→P, EXTRA→ET, HALF\_TIME→HT, SECOND→2H, else 1H). The live phase values still need to be checked on a live matchday; any LIVE value shows the match as live |
 | standings `items[]`: `rank`, `played`, `won`, `drawn`, `lost`, `goalsFor`, `goalsAgainst`, `goalDifference`, `points` | `team_standings` | `rank` is 1–36 |
 
 ### Match numbers

@@ -181,6 +181,7 @@ export async function buildMatchTheFlagStart(): Promise<MatchTheFlagStart> {
   const teams = await sql<MatchTheFlagTeam[]>`
     SELECT team_id, team_name, logo
     FROM   teams
+    WHERE  team_type = 'national' -- flags only, never club crests
     ORDER BY random()
     LIMIT  ${MATCH_THE_FLAG_MAX_PAIRS}
   `;

@@ -1,5 +1,7 @@
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { TeamCrest } from '@/components/ui/TeamCrest';
+import { roundLabel } from '@/lib/match';
 import type { ApiFixture, ApiFixtureTeam, MatchOutcome } from '@/types';
 import { formatLongDate, formatTime } from '@/lib/date';
 import { truncateTeamName } from '@/lib/team';
@@ -34,6 +36,14 @@ export function PredictionConfirmModal({
   const team1 = fixture.team1;
   const team2 = fixture.team2;
   const kickoff = new Date(fixture.match_time);
+  const round = roundLabel(fixture);
+  // The match outcome rule, stated where it matters: knockout matches.
+  const ruleNote =
+    fixture.round_type === 'knockout' && fixture.leg !== null
+      ? 'Extra time counts. Penalties decide only the final, so a level 2nd leg is a draw.'
+      : fixture.round_type === 'knockout'
+        ? 'Extra time counts. If still level, the penalty shootout decides the winner.'
+        : null;
 
   const pickLabel =
     pick === 'team1'
@@ -61,6 +71,7 @@ export function PredictionConfirmModal({
       <div className="space-y-4">
         <p className="text-sm text-text-muted">
           {formatLongDate(kickoff)} · {formatTime(kickoff)}
+          {round ? ` · ${round}` : ''}
         </p>
         <div className="rounded-2xl border border-border-subtle bg-bg-subtle p-4">
           <div className="flex items-center justify-between gap-3">
@@ -73,6 +84,11 @@ export function PredictionConfirmModal({
           <p className="label mb-1 text-brand-300">Your Pick</p>
           <p className="text-xl font-bold text-text-primary">{pickLabel}</p>
         </div>
+        {ruleNote && (
+          <p className="rounded-xl border border-accent-blue/30 bg-accent-blue/10 px-3 py-2 text-center text-xs text-text-secondary">
+            {ruleNote}
+          </p>
+        )}
         <p className="text-center text-xs text-text-muted">
           You can change your prediction until kickoff.
         </p>
@@ -89,11 +105,7 @@ export function PredictionConfirmModal({
 function TeamCell({ team }: { team: ApiFixtureTeam }) {
   return (
     <div className="flex flex-1 flex-col items-center gap-2">
-      <img
-        src={`/assets/team-logos/${team.logo}`}
-        alt={team.team_name}
-        className="h-12 w-12 object-contain"
-      />
+      <TeamCrest logo={team.logo} name={team.team_name} className="h-12 w-12" />
       <span className="text-sm font-semibold">{truncateTeamName(team.team_name)}</span>
     </div>
   );

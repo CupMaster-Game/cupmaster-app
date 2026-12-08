@@ -20,7 +20,7 @@ interface Team {
   team_name: string;
   country_code: string;
   logo: string;
-  group_name: string;
+  group_name: string | null;
 }
 
 interface EditProfileModalProps {

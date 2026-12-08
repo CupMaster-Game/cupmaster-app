@@ -1,6 +1,8 @@
 import { Card } from '@/components/ui/Card';
+import { TeamCrest } from '@/components/ui/TeamCrest';
 import { cn } from '@/lib/cn';
 import { formatTime } from '@/lib/date';
+import { actualOutcome as outcomeOf, aggregateLabel, isSingleKnockoutMatch, roundLabel } from '@/lib/match';
 import { truncateTeamName } from '@/lib/team';
 import type { ApiFixture, ApiFixtureTeam, MatchOutcome, MatchPrediction } from '@/types';
 import { Check, Crown, Minus, X } from 'lucide-react';
@@ -11,6 +13,7 @@ interface MatchCardProps {
   onPredictClick?: (fixture: ApiFixture, pick: MatchOutcome) => void;
 }
 
+// The group badge appears only on group-stage matches (World Cup).
 function fixtureGroup(fixture: ApiFixture): string | null {
   if (fixture.round_type !== 'group') return null;
   const group = fixture.team1?.group_name ?? fixture.team2?.group_name;
@@ -26,24 +29,16 @@ export function MatchCard({ fixture, prediction, onPredictClick }: MatchCardProp
   // Lock predictions once kickoff has passed, even if the status hasn't yet
   // flipped to live/finished. The backend enforces the same rule.
   const hasStarted = isFinished || isLive || kickoff.getTime() <= Date.now();
-  // Winner of a finished match. When regulation/extra-time is level, a penalty
-  // shootout (team{1,2}_penalty) decides it; a still-level match is a draw.
-  const actualOutcome: MatchOutcome | null =
-    isFinished && fixture.team1_score !== null && fixture.team2_score !== null
-      ? fixture.team1_score > fixture.team2_score
-        ? 'team1'
-        : fixture.team1_score < fixture.team2_score
-          ? 'team2'
-          : fixture.team1_penalty !== null &&
-              fixture.team2_penalty !== null &&
-              fixture.team1_penalty !== fixture.team2_penalty
-            ? fixture.team1_penalty > fixture.team2_penalty
-              ? 'team1'
-              : 'team2'
-            : 'draw'
-      : null;
+  // Outcome of a finished match, extra time included. A penalty shootout
+  // decides a level match only in a single match (the final); a level leg of a
+  // two-legged tie is a draw.
+  const actualOutcome = outcomeOf(fixture);
   const wasCorrect = prediction && actualOutcome ? prediction.pick === actualOutcome : null;
   const group = fixtureGroup(fixture);
+  const round = roundLabel(fixture);
+  const aggregate = aggregateLabel(fixture);
+  // A single knockout match always has a winner, so it offers no Draw pick.
+  const drawPossible = !isSingleKnockoutMatch(fixture);
   const hasTeams = team1 !== null && team2 !== null;
   const team1Name = team1 ? truncateTeamName(team1.team_name) : 'TBD';
   const team2Name = team2 ? truncateTeamName(team2.team_name) : 'TBD';
@@ -88,7 +83,12 @@ export function MatchCard({ fixture, prediction, onPredictClick }: MatchCardProp
           FINISHED
         </span>
       )}
-      <div className="flex items-center gap-3 px-1 pt-6">
+      {round && (
+        <p className="truncate px-[5.5rem] pt-1 text-center text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+          {round}
+        </p>
+      )}
+      <div className={cn('flex items-center gap-3 px-1', round ? 'pt-2' : 'pt-6')}>
         <div className="flex flex-1 items-center justify-end gap-2 text-right">
           {leader === 'team1' && <Crown className="h-3.5 w-3.5 shrink-0 text-brand-400" />}
           <span
@@ -120,6 +120,11 @@ export function MatchCard({ fixture, prediction, onPredictClick }: MatchCardProp
               (pens {fixture.team1_penalty} - {fixture.team2_penalty})
             </span>
           )}
+          {aggregate && (
+            <span className="whitespace-nowrap text-[10px] font-semibold text-text-muted">
+              {aggregate}
+            </span>
+          )}
         </div>
         <div className="flex flex-1 items-center gap-2">
           <TeamLogo team={team2} />
@@ -135,7 +140,7 @@ export function MatchCard({ fixture, prediction, onPredictClick }: MatchCardProp
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-2 p-3 pt-3">
+      <div className={cn('grid gap-2 p-3 pt-3', drawPossible ? 'grid-cols-3' : 'grid-cols-2')}>
         <PickButton
           label={`${team1Name} Win`}
           icon={<Crown className="h-3.5 w-3.5" />}
@@ -146,16 +151,18 @@ export function MatchCard({ fixture, prediction, onPredictClick }: MatchCardProp
           disabled={hasStarted || !hasTeams || prediction?.pick === 'team1'}
           onClick={() => onPredictClick?.(fixture, 'team1')}
         />
-        <PickButton
-          label="Draw"
-          icon={<Minus className="h-3.5 w-3.5" />}
-          active={prediction?.pick === 'draw'}
-          actual={actualOutcome === 'draw'}
-          finished={isFinished}
-          wasCorrect={prediction?.pick === 'draw' ? wasCorrect : null}
-          disabled={hasStarted || !hasTeams || prediction?.pick === 'draw'}
-          onClick={() => onPredictClick?.(fixture, 'draw')}
-        />
+        {drawPossible && (
+          <PickButton
+            label="Draw"
+            icon={<Minus className="h-3.5 w-3.5" />}
+            active={prediction?.pick === 'draw'}
+            actual={actualOutcome === 'draw'}
+            finished={isFinished}
+            wasCorrect={prediction?.pick === 'draw' ? wasCorrect : null}
+            disabled={hasStarted || !hasTeams || prediction?.pick === 'draw'}
+            onClick={() => onPredictClick?.(fixture, 'draw')}
+          />
+        )}
         <PickButton
           label={`${team2Name} Win`}
           icon={<Crown className="h-3.5 w-3.5" />}
@@ -182,13 +189,7 @@ function TeamLogo({ team }: { team: ApiFixtureTeam | null }) {
       </span>
     );
   }
-  return (
-    <img
-      src={`/assets/team-logos/${team.logo}`}
-      alt={team.team_name}
-      className="h-6 w-6 shrink-0 object-contain"
-    />
-  );
+  return <TeamCrest logo={team.logo} name={team.team_name} className="h-6 w-6" />;
 }
 
 interface PickButtonProps {

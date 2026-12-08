@@ -30,6 +30,7 @@
     "src",
     "../webserver/**/*.ts",
     "../db/**/*.ts",
+    "../sources/**/*.ts",
     "../utils/**/*.ts",
     "../abis/**/*.ts",
     "../config.ts",

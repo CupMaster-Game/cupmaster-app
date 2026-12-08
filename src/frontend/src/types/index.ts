@@ -1,4 +1,17 @@
-export type GroupId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L';
+// Group letter ('A'..'L' at the World Cup). Competitions without groups (the
+// UCL league phase) have none.
+export type GroupId = string;
+
+// Mirror of GET /competitions/current.
+export interface Competition {
+  code: string;
+  name: string;
+  format: 'groups_knockout' | 'league_knockout';
+  team_type: 'national' | 'club';
+  prediction_types: number[];
+  starts_at: string;
+  ends_at: string;
+}
 
 export interface Team {
   id: string;
@@ -22,15 +35,22 @@ export interface ApiFixtureTeam {
   team_name: string;
   country_code: string;
   logo: string;
-  group_name: string;
+  // Group within the competition; null for the UCL league phase.
+  group_name: string | null;
 }
 
 export interface ApiFixture {
   match_number: number;
   fixture_id: string | null;
   match_time: string;
-  round_type: 'group' | 'knockout';
+  round_type: 'group' | 'league' | 'knockout';
   round: string;
+  // League-phase matchday (1..8); null otherwise.
+  matchday: number | null;
+  // 1 or 2 for a two-legged tie; null for single matches (league, final).
+  leg: number | null;
+  // On a second leg, the match number of the first leg.
+  first_leg_match_number: number | null;
   venue_name: string;
   venue_city: string;
   status: MatchStatus;
@@ -43,6 +63,9 @@ export interface ApiFixture {
   // penalties (status_short = 'PEN').
   team1_penalty: number | null;
   team2_penalty: number | null;
+  // On a second leg with a score: goals over both legs, per team of this match.
+  team1_aggregate: number | null;
+  team2_aggregate: number | null;
 }
 
 export interface GroupOrderPrediction {

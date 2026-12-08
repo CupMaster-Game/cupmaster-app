@@ -1,3 +1,4 @@
+import type { Competition } from './competitions.ts';
 import { createGamePlay, getActiveTournament, insertGameAction } from './game-plays.ts';
 import { sql, withTransaction } from './index.ts';
 
@@ -109,12 +110,12 @@ async function findExistingPredictionGamePlay(
 /**
  * Returns true once a match's scheduled kickoff time has passed. Predictions
  * (and prediction changes) are locked from this point on. Unknown match numbers
- * are treated as started (fail closed) so we never accept a prediction for a
- * match we can't validate.
+ * and matches of another competition are treated as started (fail closed) so
+ * we never accept a prediction for a match we can't validate.
  */
-async function hasMatchStarted(matchNumber: number): Promise<boolean> {
+async function hasMatchStarted(matchNumber: number, competitionId: string): Promise<boolean> {
   const rows = await sql<{ started: boolean }[]>`
-    SELECT match_time <= now() AS started
+    SELECT match_time <= now() OR competition_id <> ${competitionId} AS started
     FROM   match_schedules
     WHERE  match_number = ${matchNumber}
   `;
@@ -130,12 +131,13 @@ async function hasMatchStarted(matchNumber: number): Promise<boolean> {
 export async function submitPrediction(
   userId: string,
   payload: PredictionPayload,
-  ipAddress: string | null
+  ipAddress: string | null,
+  competitionId: string
 ): Promise<SubmitPredictionOutcome> {
   const gameType = gameTypeFor(payload);
   const matchNumber = payload.type === 'match_prediction' ? payload.data.match_number : null;
 
-  if (matchNumber !== null && (await hasMatchStarted(matchNumber))) {
+  if (matchNumber !== null && (await hasMatchStarted(matchNumber, competitionId))) {
     return { ok: false, error: 'match_started' };
   }
 
@@ -185,12 +187,13 @@ export async function submitPrediction(
  */
 export async function submitPredictionChange(
   userId: string,
-  payload: PredictionPayload
+  payload: PredictionPayload,
+  competitionId: string
 ): Promise<SubmitPredictionOutcome> {
   const gameType = gameTypeFor(payload);
   const matchNumber = payload.type === 'match_prediction' ? payload.data.match_number : null;
 
-  if (matchNumber !== null && (await hasMatchStarted(matchNumber))) {
+  if (matchNumber !== null && (await hasMatchStarted(matchNumber, competitionId))) {
     return { ok: false, error: 'match_started' };
   }
 
@@ -222,6 +225,10 @@ export async function submitPredictionChange(
  * (game_type 201) game_play that has no result yet and whose predicted match now
  * has a fixture_results row, this:
  *   - derives the actual outcome (team1 / team2 / draw) from the final score,
+ *     extra time included. A level score is settled by its penalty shootout only
+ *     on single matches (match_schedules.leg IS NULL: every World Cup match and
+ *     the UCL final); a two-legged tie's match level after extra time is a draw,
+ *     the way UEFA records it,
  *   - inserts a game_play_results row scoring 30 for a correct prediction, 0 otherwise,
  *   - bumps the user's user_numbers.total_score by the awarded score.
  *
@@ -232,20 +239,24 @@ export async function submitPredictionChange(
 export async function processFinishedMatchPredictions(): Promise<number> {
   const rows = await sql<{ processed: number }[]>`
     WITH finished AS (
-      -- Finished matches and their actual outcome. A knockout match level after
-      -- extra time is decided by its penalty shootout (team{1,2}_penalty).
+      -- Finished matches and their actual outcome. A single match (leg IS NULL)
+      -- level after extra time is decided by its penalty shootout; a leg of a
+      -- two-legged tie is not (its shootout decides the tie, not the match).
       SELECT f.match_number,
              CASE
                WHEN fr.team1_score > fr.team2_score THEN 'team1'
                WHEN fr.team1_score < fr.team2_score THEN 'team2'
-               WHEN fr.team1_penalty IS NOT NULL AND fr.team2_penalty IS NOT NULL
+               WHEN ms.leg IS NULL
+                    AND fr.team1_penalty IS NOT NULL AND fr.team2_penalty IS NOT NULL
                     AND fr.team1_penalty > fr.team2_penalty THEN 'team1'
-               WHEN fr.team1_penalty IS NOT NULL AND fr.team2_penalty IS NOT NULL
+               WHEN ms.leg IS NULL
+                    AND fr.team1_penalty IS NOT NULL AND fr.team2_penalty IS NOT NULL
                     AND fr.team1_penalty < fr.team2_penalty THEN 'team2'
                ELSE 'draw'
              END AS actual
       FROM   fixture_results fr
-      JOIN   fixtures f ON f.fixture_id = fr.fixture_id
+      JOIN   fixtures f         ON f.fixture_id    = fr.fixture_id
+      JOIN   match_schedules ms ON ms.match_number = f.match_number
     ),
     candidate AS (
       SELECT DISTINCT ON (gp.game_play_id)
@@ -342,6 +353,11 @@ export async function processGroupPredictions(): Promise<number> {
                JOIN   team_standings ts
                       ON ts.team_id = ot.team_id::bigint
                      AND ts.rank    = ot.predicted_rank
+               -- Only standings of competitions that offer group predictions
+               -- (the World Cup), never another table the team sits in.
+               JOIN   competitions c
+                      ON c.competition_id = ts.competition_id
+                     AND ${GAME_TYPE_GROUP_PREDICTION} = ANY (c.prediction_types)
              )::int AS score
       FROM   candidate c
     ),
@@ -378,7 +394,8 @@ export async function processGroupPredictions(): Promise<number> {
  *   - awards 30 points for every match whose predicted winner matches the actual
  *     winner (regulation, extra time, or penalty shootout),
  *   - awards a further 100 points when the predicted winner of the final (the
- *     last knockout match) is the actual champion,
+ *     last knockout match of the predicted match's competition) is the actual
+ *     champion,
  *   - inserts a game_play_results row and bumps the user's total_score.
  *
  * Meant to be run manually once knockout results are in. Only matches that have
@@ -389,11 +406,14 @@ export async function processGroupPredictions(): Promise<number> {
 export async function processKnockoutPredictions(): Promise<number> {
   const rows = await sql<{ processed: number }[]>`
     WITH final_match AS (
-      -- The final is the last knockout match (the 3rd-place playoff, if any, has
-      -- a lower match_number). Its winner is the champion.
-      SELECT max(match_number) AS match_number
+      -- Each competition's final is its last knockout match by kickoff (the
+      -- 3rd-place playoff, if any, is played before it). Its winner is the
+      -- champion.
+      SELECT DISTINCT ON (competition_id)
+             competition_id, match_number
       FROM   match_schedules
       WHERE  round_type = 'knockout'
+      ORDER BY competition_id, match_time DESC, match_number DESC
     ),
     winners AS (
       -- Actual winner team_id for each finished knockout match.
@@ -439,7 +459,8 @@ export async function processKnockoutPredictions(): Promise<number> {
                       ), 0)::int
                FROM   jsonb_array_elements(c.extra_data->'match_results') AS pred
                JOIN   winners w ON w.match_number = (pred->>'match_number')::int
-               CROSS JOIN final_match fm
+               JOIN   match_schedules pms ON pms.match_number = w.match_number
+               JOIN   final_match fm ON fm.competition_id = pms.competition_id
              ) AS score
       FROM   candidate c
     ),
@@ -482,11 +503,15 @@ export interface UserPredictionsResponse {
 }
 
 /**
- * Fetches all of a user's latest predictions. For match_prediction, returns
- * the latest action per match_number. For group/knockout, returns the single
- * latest action.
+ * Fetches a user's latest predictions for the competition. For
+ * match_prediction, returns the latest action per match_number, for the
+ * competition's matches only. Group/knockout predictions (the single latest
+ * action) are returned only when the competition offers that type.
  */
-export async function getUserPredictions(userId: string): Promise<UserPredictionsResponse> {
+export async function getUserPredictions(
+  userId: string,
+  competition: Competition
+): Promise<UserPredictionsResponse> {
   const matchRows = await sql<
     { match_number: number; extra_data: { result: MatchOutcome }; action_time: Date }[]
   >`
@@ -496,6 +521,9 @@ export async function getUserPredictions(userId: string): Promise<UserPrediction
            ga.action_time
     FROM   game_plays gp
     JOIN   game_actions ga ON ga.game_play_id = gp.game_play_id
+    JOIN   match_schedules ms
+           ON ms.match_number   = ga.intval
+          AND ms.competition_id = ${competition.competition_id}
     WHERE  gp.user_id    = ${userId}
       AND  gp.game_type  = ${GAME_TYPE_MATCH_PREDICTION}
       AND  ga.action_type = 'submit_prediction'
@@ -503,7 +531,12 @@ export async function getUserPredictions(userId: string): Promise<UserPrediction
     ORDER BY ga.intval, ga.game_action_id DESC
   `;
 
-  const groupRows = await sql<{ extra_data: { standings: GroupStanding[] }; action_time: Date }[]>`
+  const offersGroup = competition.prediction_types.includes(GAME_TYPE_GROUP_PREDICTION);
+  const offersKnockout = competition.prediction_types.includes(GAME_TYPE_KNOCKOUT_PREDICTION);
+
+  const groupRows = !offersGroup
+    ? []
+    : await sql<{ extra_data: { standings: GroupStanding[] }; action_time: Date }[]>`
     SELECT ga.extra_data, ga.action_time
     FROM   game_plays gp
     JOIN   game_actions ga ON ga.game_play_id = gp.game_play_id
@@ -514,9 +547,9 @@ export async function getUserPredictions(userId: string): Promise<UserPrediction
     LIMIT 1
   `;
 
-  const knockoutRows = await sql<
-    { extra_data: { match_results: KnockoutMatchResult[] }; action_time: Date }[]
-  >`
+  const knockoutRows = !offersKnockout
+    ? []
+    : await sql<{ extra_data: { match_results: KnockoutMatchResult[] }; action_time: Date }[]>`
     SELECT ga.extra_data, ga.action_time
     FROM   game_plays gp
     JOIN   game_actions ga ON ga.game_play_id = gp.game_play_id

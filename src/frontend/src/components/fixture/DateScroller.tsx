@@ -14,6 +14,9 @@ interface DateScrollerProps {
   onSelect: (date: Date) => void;
   rangeBefore?: number;
   rangeAfter?: number;
+  // When given, only these days are shown (e.g. the days that have matches)
+  // and the arrows step between them instead of between calendar days.
+  matchDays?: readonly Date[];
 }
 
 export function DateScroller({
@@ -21,15 +24,30 @@ export function DateScroller({
   onSelect,
   rangeBefore = 7,
   rangeAfter = 14,
+  matchDays,
 }: DateScrollerProps) {
   const today = useMemo(() => startOfDay(new Date()), []);
   const days = useMemo(() => {
+    if (matchDays && matchDays.length > 0) return matchDays;
     const list: Date[] = [];
     for (let i = -rangeBefore; i <= rangeAfter; i++) {
       list.push(addDays(today, i));
     }
     return list;
-  }, [today, rangeBefore, rangeAfter]);
+  }, [today, rangeBefore, rangeAfter, matchDays]);
+  const stepsBetweenMatchDays = matchDays !== undefined && matchDays.length > 0;
+
+  function step(direction: -1 | 1) {
+    if (!stepsBetweenMatchDays) {
+      onSelect(addDays(selected, direction));
+      return;
+    }
+    const target =
+      direction === 1
+        ? days.find((d) => d.getTime() > selected.getTime())
+        : [...days].reverse().find((d) => d.getTime() < selected.getTime());
+    if (target) onSelect(target);
+  }
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
@@ -60,8 +78,8 @@ export function DateScroller({
       <button
         type="button"
         className="card flex h-16 w-11 shrink-0 items-center justify-center text-text-secondary hover:text-text-primary"
-        aria-label="Previous day"
-        onClick={() => { onSelect(addDays(selected, -1)); }}
+        aria-label={stepsBetweenMatchDays ? 'Previous match day' : 'Previous day'}
+        onClick={() => { step(-1); }}
       >
         <ChevronLeft className="h-5 w-5" />
       </button>
@@ -121,8 +139,8 @@ export function DateScroller({
       <button
         type="button"
         className="card flex h-16 w-11 shrink-0 items-center justify-center text-text-secondary hover:text-text-primary"
-        aria-label="Next day"
-        onClick={() => { onSelect(addDays(selected, 1)); }}
+        aria-label={stepsBetweenMatchDays ? 'Next match day' : 'Next day'}
+        onClick={() => { step(1); }}
       >
         <ChevronRight className="h-5 w-5" />
       </button>

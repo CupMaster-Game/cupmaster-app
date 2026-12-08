@@ -1,6 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import { ArrowLeft, BarChart3, CalendarDays, Gamepad2, LifeBuoy, Trophy } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { useCompetition } from '@/hooks/useCompetition';
 
 const SUPPORT_URL = 'https://t.me/cupmaster_support_bot';
 
@@ -10,18 +11,18 @@ interface Feature {
   description: string;
 }
 
-const FEATURES: readonly Feature[] = [
+function features(competitionName: string): readonly Feature[] {
+  return [
   {
     icon: CalendarDays,
     title: 'Fixture & Predictions',
-    description:
-      'Browse the FIFA World Cup 2026 schedule and submit predictions for upcoming matches. Lock in your prediction before kickoff to earn points.',
+    description: `Browse the ${competitionName} schedule and submit predictions for upcoming matches. Lock in your prediction before kickoff to earn points.`,
   },
   {
     icon: BarChart3,
     title: 'Standings',
     description:
-      'Follow group-stage standings and knockout brackets as results come in throughout the tournament.',
+      'Follow the standings and the knockout rounds as results come in throughout the competition.',
   },
   {
     icon: Gamepad2,
@@ -34,9 +35,12 @@ const FEATURES: readonly Feature[] = [
     description:
       'Climb the global leaderboard with predictions and game scores. Top players win rewards at the end of the tournament.',
   },
-];
+  ];
+}
 
 export function HelpPage() {
+  const { competition } = useCompetition();
+  const competitionName = competition?.name ?? 'football';
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col bg-bg-base">
       <header className="safe-top sticky top-0 z-30 flex items-center gap-3 border-b border-border-subtle bg-bg-base/90 px-4 py-3 backdrop-blur-md">
@@ -65,8 +69,9 @@ export function HelpPage() {
           <div className="label text-brand-400">CupMaster</div>
           <h1 className="mt-1 text-xl font-extrabold tracking-tight">How CupMaster works</h1>
           <p className="mt-2 text-sm leading-relaxed text-text-secondary">
-            CupMaster is a game about the FIFA World Cup and general football. Predict match
-            results, play mini games, and climb the leaderboard to earn rewards.
+            CupMaster is a game about the {competition?.name ?? 'big football competitions'} and
+            general football. Predict match results, play mini games, and climb the leaderboard to
+            earn rewards.
           </p>
 
           <section className="mt-6 space-y-3">
@@ -74,7 +79,7 @@ export function HelpPage() {
               What you can do
             </h2>
             <ul className="space-y-3">
-              {FEATURES.map(({ icon: Icon, title, description }) => (
+              {features(competitionName).map(({ icon: Icon, title, description }) => (
                 <li
                   key={title}
                   className="flex gap-3 rounded-xl border border-border-subtle bg-bg-elevated/40 p-3"

@@ -59,6 +59,35 @@ export async function findOldestUnprocessedTournament(): Promise<UnprocessedTour
 }
 
 /**
+ * Number of match predictions (game_type 201) in the reward period whose match
+ * has kicked off but has no final result yet. The period ranks only plays that
+ * have a result, so processing has to wait until this is 0; otherwise a late
+ * result (e.g. the UCL final, played on the evening the period ends) would be
+ * left out of the payout.
+ */
+export async function countPendingStartedMatchPredictions(tournamentId: string): Promise<number> {
+  const rows = await sql<{ pending: number }[]>`
+    SELECT count(DISTINCT gp.game_play_id)::int AS pending
+    FROM   game_plays gp
+    JOIN   game_actions ga
+           ON ga.game_play_id = gp.game_play_id
+          AND ga.action_type  = 'submit_prediction'
+    JOIN   match_schedules ms ON ms.match_number = ga.intval
+    WHERE  gp.tournament_id = ${tournamentId}
+      AND  gp.game_type     = 201
+      AND  ms.match_time   <= now()
+      AND  NOT EXISTS (SELECT 1 FROM game_play_results r WHERE r.game_play_id = gp.game_play_id)
+      AND  NOT EXISTS (
+             SELECT 1
+             FROM   fixtures f
+             JOIN   fixture_results fr ON fr.fixture_id = f.fixture_id
+             WHERE  f.match_number = ms.match_number
+           )
+  `;
+  return rows[0]?.pending ?? 0;
+}
+
+/**
  * Computes per-user total scores for the tournament, ranks them with
  * RANK() and inserts into tournament_total_scores.
  * Excludes plays that never produced a result row, and excludes banned users

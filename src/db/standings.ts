@@ -2,10 +2,11 @@ import { makeSmartCached } from '../utils/smart-cache.ts';
 import { sql } from './index.ts';
 
 // Per-team standing as exposed to the client. BIGINT team_id comes back as a
-// string from postgres.js. group_name is joined in from the teams table.
+// string from postgres.js. group_name is joined in from competition_teams and
+// is null for a single league table (UCL league phase).
 export interface StandingView {
   team_id: string;
-  group_name: string;
+  group_name: string | null;
   rank: number;
   played: number;
   win: number;
@@ -17,10 +18,10 @@ export interface StandingView {
   points: number;
 }
 
-async function fetchAllStandings(): Promise<StandingView[]> {
+async function fetchAllStandings(competitionId: string): Promise<StandingView[]> {
   return sql<StandingView[]>`
     SELECT s.team_id,
-           t.group_name,
+           ct.group_name,
            s.rank,
            s.played,
            s.win,
@@ -31,8 +32,11 @@ async function fetchAllStandings(): Promise<StandingView[]> {
            s.goals_diff,
            s.points
     FROM   team_standings s
-    JOIN   teams t ON t.team_id = s.team_id
-    ORDER BY t.group_name, s.rank
+    LEFT JOIN competition_teams ct
+           ON ct.competition_id = s.competition_id
+          AND ct.team_id        = s.team_id
+    WHERE  s.competition_id = ${competitionId}
+    ORDER BY ct.group_name NULLS FIRST, s.rank
   `;
 }
 
@@ -45,65 +49,32 @@ export const getCachedStandings = makeSmartCached(fetchAllStandings, {
 
 /**
  * True when at least one fixture result was recorded within the given interval
- * (e.g. '1 hour'). fixture_results is insert-only and its id encodes the insert
- * time, so `date_from_id` gives us "recently finished" without an extra column.
- * The fetch-standings job uses this to skip the API call when nothing changed.
+ * (e.g. '1 hour'), optionally only for one competition. fixture_results is
+ * insert-only and its id encodes the insert time, so `date_from_id` gives us
+ * "recently finished" without an extra column. The fetch-standings and
+ * process-predictions jobs use this to skip work when nothing changed.
  */
-export async function hasRecentlyFinishedMatch(interval: string): Promise<boolean> {
-  const rows = await sql<{ exists: boolean }[]>`
-    SELECT EXISTS (
-      SELECT 1 FROM fixture_results
-      WHERE date_from_id(fixture_result_id) > now() - ${interval}::interval
-    ) AS exists
-  `;
+export async function hasRecentlyFinishedMatch(
+  interval: string,
+  competitionId?: string
+): Promise<boolean> {
+  const rows =
+    competitionId === undefined
+      ? await sql<{ exists: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1 FROM fixture_results
+            WHERE date_from_id(fixture_result_id) > now() - ${interval}::interval
+          ) AS exists
+        `
+      : await sql<{ exists: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1
+            FROM   fixture_results fr
+            JOIN   fixtures f         ON f.fixture_id    = fr.fixture_id
+            JOIN   match_schedules ms ON ms.match_number = f.match_number
+            WHERE  ms.competition_id = ${competitionId}
+              AND  date_from_id(fr.fixture_result_id) > now() - ${interval}::interval
+          ) AS exists
+        `;
   return rows[0]?.exists ?? false;
-}
-
-export interface StandingUpsert {
-  team_id: string;
-  rank: number;
-  played: number;
-  win: number;
-  draw: number;
-  lose: number;
-  goals_for: number;
-  goals_against: number;
-  goals_diff: number;
-  points: number;
-}
-
-/**
- * Upserts a team's standing row, but only writes when something actually
- * changed — so unchanged refreshes are no-ops. Returns true if a row was
- * inserted/updated.
- */
-export async function upsertTeamStandingIfChanged(s: StandingUpsert): Promise<boolean> {
-  const rows = await sql`
-    INSERT INTO team_standings
-      (team_id, rank, played, win, draw, lose, goals_for, goals_against, goals_diff, points, last_updated)
-    VALUES
-      (${s.team_id}, ${s.rank}, ${s.played}, ${s.win}, ${s.draw},
-       ${s.lose}, ${s.goals_for}, ${s.goals_against}, ${s.goals_diff}, ${s.points}, now())
-    ON CONFLICT (team_id) DO UPDATE
-      SET rank          = EXCLUDED.rank,
-          played        = EXCLUDED.played,
-          win           = EXCLUDED.win,
-          draw          = EXCLUDED.draw,
-          lose          = EXCLUDED.lose,
-          goals_for     = EXCLUDED.goals_for,
-          goals_against = EXCLUDED.goals_against,
-          goals_diff    = EXCLUDED.goals_diff,
-          points        = EXCLUDED.points,
-          last_updated  = EXCLUDED.last_updated
-    RETURNING team_id
-  `;
-  return rows.length > 0;
-}
-
-/** Maps api_team_id -> team_id (BIGINT as string) for resolving API standings. */
-export async function getTeamIdByApiId(): Promise<Map<number, string>> {
-  const rows = await sql<{ api_team_id: number; team_id: string }[]>`
-    SELECT api_team_id, team_id FROM teams
-  `;
-  return new Map(rows.map((r) => [r.api_team_id, r.team_id]));
 }

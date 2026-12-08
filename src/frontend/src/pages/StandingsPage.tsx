@@ -13,7 +13,9 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Tabs } from '@/components/ui/Tabs';
+import { LeagueKnockoutStandings } from '@/components/standings/LeagueKnockoutStandings';
 import { KNOCKOUT_BRACKET, type KnockoutMatch, type KnockoutTeam } from '@/data/standings';
+import { useCompetition } from '@/hooks/useCompetition';
 import { usePlayGame } from '@/hooks/usePlayGame';
 import { usePredictions } from '@/hooks/usePredictions';
 import { api, getAuthedApi } from '@/lib/api';
@@ -28,12 +30,12 @@ interface ApiTeam {
   team_name: string;
   country_code: string;
   logo: string;
-  group_name: string;
+  group_name: string | null;
 }
 
 interface ApiStanding {
   team_id: string;
-  group_name: string;
+  group_name: string | null;
   rank: number;
   played: number;
   win: number;
@@ -47,8 +49,8 @@ interface ApiStanding {
 
 type StandingsTab = 'groups' | 'knockout';
 
-function groupKeyFromName(groupName: string): string {
-  return groupName.replace(/^Group\s+/i, '').trim();
+function groupKeyFromName(groupName: string | null): string {
+  return (groupName ?? '').replace(/^Group\s+/i, '').trim();
 }
 
 // Knockout bracket local IDs (k32-1..k32-16, k16-1..k16-8, kqf-1..kqf-4,
@@ -72,7 +74,29 @@ const MATCH_NUMBER_TO_KNOCKOUT_ID: Record<number, string> = Object.fromEntries(
 const GAME_TYPE_GROUP = 202 as const;
 const GAME_TYPE_KNOCKOUT = 203 as const;
 
+/**
+ * Standings of the current competition. The layout follows its format: groups
+ * and a fixed bracket for the World Cup, a single league table and two-legged
+ * ties for the UCL.
+ */
 export function StandingsPage() {
+  const { competition, loading } = useCompetition();
+  if (loading) {
+    return (
+      <div className="space-y-4 pb-4">
+        <PageHeader title="Standings" />
+        <Card className="px-4 py-6 text-center text-sm text-text-muted">Loading…</Card>
+      </div>
+    );
+  }
+  if (competition?.format === 'league_knockout') {
+    return <LeagueKnockoutStandings competition={competition} />;
+  }
+  return <GroupsKnockoutStandings subtitle={competition?.name ?? ''} />;
+}
+
+// World Cup layout (format 'groups_knockout'), unchanged from the World Cup.
+function GroupsKnockoutStandings({ subtitle }: { subtitle: string }) {
   const { address } = useAccount();
   const [tab, setTab] = useState<StandingsTab>('knockout');
   const [groupWizardOpen, setGroupWizardOpen] = useState(false);
@@ -92,7 +116,7 @@ export function StandingsPage() {
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      api.teams.$get().then(async (res) => {
+      api.competitions.current.teams.$get().then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status.toString()}`);
         return res.json();
       }),
@@ -450,7 +474,7 @@ export function StandingsPage() {
 
   return (
     <div className="space-y-4 pb-4">
-      <PageHeader title="Standings" subtitle="FIFA World Cup 2026™" />
+      <PageHeader title="Standings" subtitle={subtitle} />
 
       <Tabs<StandingsTab>
         value={tab}

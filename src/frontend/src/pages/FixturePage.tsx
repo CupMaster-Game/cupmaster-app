@@ -12,18 +12,23 @@ import {
   isSameDay,
   startOfDay,
 } from '@/lib/date';
+import { useCompetition } from '@/hooks/useCompetition';
 import { usePredictions } from '@/hooks/usePredictions';
 import { cn } from '@/lib/cn';
 import type { ApiFixture, MatchOutcome, MatchPrediction } from '@/types';
 
+// The first day that has a match on or after `from`, else the last match day.
+function nextMatchDay(matchDays: readonly Date[], from: Date): Date | null {
+  const next = matchDays.find((d) => d.getTime() >= from.getTime());
+  return next ?? matchDays[matchDays.length - 1] ?? null;
+}
+
 export function FixturePage() {
   const today = useMemo(() => startOfDay(new Date()), []);
-  // Before the World Cup kicks off, default the view to opening day so the
-  // user lands on the first match instead of an empty pre-tournament day.
-  const TOURNAMENT_START = useMemo(() => new Date(2026, 5, 11), []);
-  const [selected, setSelected] = useState<Date>(
-    today < TOURNAMENT_START ? TOURNAMENT_START : today
-  );
+  const { competition } = useCompetition();
+  const [selected, setSelected] = useState<Date>(today);
+  // Set once the page has moved to the first useful day after loading.
+  const [positioned, setPositioned] = useState(false);
   const [fixtures, setFixtures] = useState<ApiFixture[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +89,34 @@ export function FixturePage() {
       .sort((a, b) => a.match_time.localeCompare(b.match_time));
   }, [fixtures, selected]);
 
+  // Days that have at least one match, in order. A season spans nine months,
+  // so the scroller shows only these.
+  const matchDays = useMemo(() => {
+    const seen = new Map<number, Date>();
+    for (const f of fixtures) {
+      const d = startOfDay(new Date(f.match_time));
+      seen.set(d.getTime(), d);
+    }
+    return [...seen.values()].sort((a, b) => a.getTime() - b.getTime());
+  }, [fixtures]);
+
+  // The next day with a match from today, but never before the competition's
+  // first kickoff.
+  const upcomingMatchDay = useMemo(() => {
+    const startsAt = competition ? startOfDay(new Date(competition.starts_at)) : today;
+    const from = startsAt.getTime() > today.getTime() ? startsAt : today;
+    return nextMatchDay(matchDays, from);
+  }, [matchDays, competition, today]);
+
+  // After loading, open on today if it has matches, else on the next match day.
+  useEffect(() => {
+    if (positioned || loading || matchDays.length === 0) return;
+    /* eslint-disable react-hooks/set-state-in-effect */
+    setPositioned(true);
+    if (upcomingMatchDay) setSelected(upcomingMatchDay);
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [positioned, loading, matchDays, upcomingMatchDay]);
+
   const dateRange = useMemo(() => {
     if (fixtures.length === 0) return { before: undefined, after: undefined };
     const DAY_MS = 1000 * 60 * 60 * 24;
@@ -101,7 +134,8 @@ export function FixturePage() {
     };
   }, [fixtures, today]);
 
-  const isOnToday = isSameDay(selected, today);
+  const jumpTarget = upcomingMatchDay ?? today;
+  const isOnJumpTarget = isSameDay(selected, jumpTarget);
 
   async function handleConfirm() {
     if (!pending) return;
@@ -128,16 +162,17 @@ export function FixturePage() {
     <div className="space-y-5 pb-4">
       <PageHeader
         title="Fixtures"
+        subtitle={competition?.name}
         action={
           <button
             type="button"
-            onClick={() => { setSelected(today); }}
-            disabled={isOnToday}
-            aria-label="Jump to today"
-            title="Jump to today"
+            onClick={() => { setSelected(jumpTarget); }}
+            disabled={isOnJumpTarget}
+            aria-label="Jump to the next match day"
+            title="Jump to the next match day"
             className={cn(
               'rounded-xl border p-2 transition-colors',
-              isOnToday
+              isOnJumpTarget
                 ? 'border-border-subtle bg-bg-surface text-text-faint cursor-default'
                 : 'border-brand-500/40 bg-brand-500/10 text-brand-400 hover:bg-brand-500/20',
             )}
@@ -151,6 +186,7 @@ export function FixturePage() {
         onSelect={setSelected}
         rangeBefore={dateRange.before}
         rangeAfter={dateRange.after}
+        matchDays={matchDays}
       />
 
       <div className="space-y-3">

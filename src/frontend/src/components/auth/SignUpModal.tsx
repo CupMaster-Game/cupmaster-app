@@ -12,7 +12,7 @@ interface Team {
   team_name: string;
   country_code: string; // 3-letter, e.g. "BRA"
   logo: string; // URL — used as flag image
-  group_name: string;
+  group_name: string | null;
 }
 
 interface SignUpModalProps {
