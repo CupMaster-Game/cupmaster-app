@@ -57,10 +57,10 @@ const BUYERS_SINCE = '2026-07-28T00:00:00Z';
 // spend <= maxUsd. The last tier (maxUsd null) takes everything above.
 const TIERS: readonly { name: string; maxUsd: string | null; gd: string }[] = [
   { name: 'Tier 1', maxUsd: '0.05', gd: '50' },
-  { name: 'Tier 2', maxUsd: '0.50', gd: '1000' },
-  { name: 'Tier 3', maxUsd: '2', gd: '10000' },
-  { name: 'Tier 4', maxUsd: '10', gd: '25000' },
-  { name: 'Tier 5', maxUsd: null, gd: '50000' },
+  { name: 'Tier 2', maxUsd: '0.50', gd: '500' },
+  { name: 'Tier 3', maxUsd: '2', gd: '5000' },
+  { name: 'Tier 4', maxUsd: '10', gd: '15000' },
+  { name: 'Tier 5', maxUsd: null, gd: '40000' },
 ];
 
 // The earnings tournament never really ends.

@@ -132,7 +132,7 @@ const GD_SLIDES: readonly Slide[] = [
           {
             icon: Gift,
             title: 'Points race reward',
-            text: 'The points leaderboard is closed. The top 100 players and everyone who bought energy since 28 July get a G$ reward, from 50 G$ up to 50,000 G$ depending on how much they spent. Find yours under Rewards on your Profile.',
+            text: 'The points leaderboard is closed. The top 100 players and everyone who bought energy since 28 July get a G$ reward, from 50 G$ up to 40,000 G$ depending on how much they spent. Find yours under Rewards on your Profile.',
           },
           {
             icon: Wallet,
