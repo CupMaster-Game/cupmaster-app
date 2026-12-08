@@ -1,4 +1,5 @@
 import { Outlet } from 'react-router-dom';
+import { WhatsNewModal } from '@/components/announcements/WhatsNewModal';
 import { TopBar } from './TopBar';
 import { BottomNav } from './BottomNav';
 
@@ -10,6 +11,8 @@ export function AppLayout() {
         <Outlet />
       </main>
       <BottomNav />
+      {/* One-time guide: the Champions League switch and the move to G$. */}
+      <WhatsNewModal />
     </div>
   );
 }

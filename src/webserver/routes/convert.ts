@@ -1,0 +1,290 @@
+import { type Context, Hono } from 'hono';
+import { validator } from 'hono/validator';
+import { parseEventLogs, parseUnits, toHex } from 'viem';
+import { z } from 'zod';
+import cupmasterGameAbi from '../../abis/cupmaster-game.abi.ts';
+import {
+  CONVERT_MAX_USD,
+  CUPMASTER_GAME_ADDRESS,
+  DEPOSIT_TTL_MS,
+  DEPOSIT_TYPES,
+  isConversionPack,
+  PAYMENT_TOKENS,
+} from '../../constants.ts';
+import {
+  DepositAlreadyConfirmedError,
+  type DepositRow,
+  findDepositByActionId,
+  findDepositByTxHash,
+  findDepositForPayment,
+  getDepositPayout,
+  insertDeposit,
+} from '../../db/deposits.ts';
+import {
+  confirmDepositEvent,
+  DepositMismatchError,
+  type DepositSource,
+  isDepositType,
+  tokenIdByAddress,
+} from '../../deposits.ts';
+import { getBlock, getCupmasterSeed, getTransactionReceipt } from '../../utils/celo-rpc-reader.ts';
+import { quoteConversion } from '../../utils/pricing.ts';
+import { getSigner, randomActionId, signDeposit } from '../../utils/signer.ts';
+import { type AuthEnv, authMiddleware } from '../middleware/auth.ts';
+
+// USD amounts are compared in 18-decimal fixed point.
+const maxUsdWei = parseUnits(CONVERT_MAX_USD, 18);
+
+/**
+ * Conversions between stablecoins and G$, in both directions. Two on-chain
+ * transactions:
+ *   1. POST /convert/request → a deposit request (and signed deposit() params);
+ *      the user sends the "from" token (stablecoin for *_to_gd, G$ for gd_to_*)
+ *      with deposit() or by buying a conversion pack priced at that amount
+ *      (what the app does: MiniPay blocks deposit() but allows buy())
+ *   2. POST /convert/submit  → verifies the deposit and returns the signed
+ *      claim() payout in the "to" token (also listed in GET /user
+ *      pending_claims), which the user claims through /user_claims.
+ * Rates: stablecoin → G$ at GD_PER_USD_BUY, G$ → stablecoin at GD_PER_USD_SELL.
+ */
+export const convertRoutes = new Hono<AuthEnv>()
+  .use(authMiddleware)
+
+  // POST /convert/request — quote + signed deposit params
+  // Body: { deposit_type, amount } — amount is human-readable, in the "from" token.
+  .post(
+    '/request',
+    validator('json', (value, c) => {
+      const result = z
+        .object({
+          deposit_type: z.string(),
+          amount: z.string().regex(/^\d{1,9}(\.\d{1,6})?$/, 'Invalid amount'),
+        })
+        .safeParse(value);
+      if (!result.success) {
+        return c.json({ error: 'Invalid request body', details: result.error.issues }, 400);
+      }
+      return result.data;
+    }),
+    async (c) => {
+      const { user_id, address } = c.var.user;
+      const { deposit_type, amount: amountHuman } = c.req.valid('json');
+
+      if (!isDepositType(deposit_type)) {
+        return c.json({ error: 'Unsupported conversion' }, 400);
+      }
+      const depositType = deposit_type;
+      const { depositToken } = DEPOSIT_TYPES[depositType];
+      const token = PAYMENT_TOKENS[depositToken];
+      const amount = parseUnits(amountHuman, token.decimals);
+
+      const quote = quoteConversion(depositType, amount);
+      if (quote === null) {
+        return c.json({ error: 'Unsupported conversion' }, 400);
+      }
+      // No minimum, but both sides must be greater than 0 (tiny G$ amounts can
+      // round down to 0 stablecoin).
+      if (amount === 0n || quote.payoutAmount === 0n) {
+        return c.json({ error: 'Amount is too small' }, 400);
+      }
+      if (quote.usdWei > maxUsdWei) {
+        return c.json({ error: `Maximum is $${CONVERT_MAX_USD} per conversion` }, 400);
+      }
+
+      const seed = await getCupmasterSeed();
+      const actionIdBigInt = randomActionId();
+      const actionId = toHex(actionIdBigInt);
+      const signature = await signDeposit(
+        getSigner(),
+        seed,
+        actionIdBigInt,
+        address,
+        token.address,
+        amount
+      );
+      const expiresAt = new Date(Date.now() + DEPOSIT_TTL_MS);
+
+      await insertDeposit({
+        userId: user_id,
+        depositType,
+        actionId,
+        paymentToken: depositToken,
+        amount: amount.toString(),
+        quotedPayoutAmount: quote.payoutAmount.toString(),
+        signature,
+        expiresAt,
+      });
+
+      return c.json({
+        action_id: actionId,
+        deposit_type: depositType,
+        payment_token: depositToken,
+        token_address: token.address,
+        amount: amount.toString(),
+        quoted_payout_amount: quote.payoutAmount.toString(),
+        signature,
+        expires_at: expiresAt.toISOString(),
+      });
+    }
+  )
+
+  // POST /convert/submit — confirm the deposit tx, get the signed claim
+  // Body: { tx_hash, action_id? }. The tx is a buy() of a conversion pack
+  // priced at the requested amount (what the app does) or a deposit() call;
+  // action_id (from /convert/request) says which request a pack pays for.
+  .post(
+    '/submit',
+    validator('json', (value, c) => {
+      const result = z
+        .object({
+          tx_hash: z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'Invalid transaction hash'),
+          action_id: z
+            .string()
+            .regex(/^0x[0-9a-fA-F]{1,64}$/, 'Invalid action id')
+            .optional(),
+        })
+        .safeParse(value);
+      if (!result.success) {
+        return c.json({ error: 'Invalid request body', details: result.error.issues }, 400);
+      }
+      return result.data;
+    }),
+    async (c) => {
+      const { user_id, address } = c.var.user;
+      const { tx_hash, action_id } = c.req.valid('json');
+      const player = address.toLowerCase();
+
+      let receipt;
+      try {
+        receipt = await getTransactionReceipt(tx_hash as `0x${string}`);
+      } catch {
+        return c.json({ error: 'Transaction not found on chain' }, 404);
+      }
+
+      if (receipt.status !== 'success') {
+        return c.json({ error: 'Transaction was not successful' }, 400);
+      }
+
+      // Idempotent: the sync jobs (or a retry) may already have confirmed it.
+      const alreadyConfirmed = await findDepositByTxHash(tx_hash);
+      if (alreadyConfirmed) {
+        if (alreadyConfirmed.user_id !== user_id) {
+          return c.json({ error: 'Conversion does not belong to authenticated user' }, 403);
+        }
+        return payoutResponse(c, alreadyConfirmed.payout_id);
+      }
+
+      const gameAddress = CUPMASTER_GAME_ADDRESS.toLowerCase();
+      const depositedEvent = parseEventLogs({
+        abi: cupmasterGameAbi,
+        eventName: 'Deposited',
+        logs: receipt.logs,
+      }).find((log) => log.address.toLowerCase() === gameAddress);
+      const packEvent = parseEventLogs({
+        abi: cupmasterGameAbi,
+        eventName: 'ItemBought',
+        logs: receipt.logs,
+      }).find(
+        (log) =>
+          log.address.toLowerCase() === gameAddress && isConversionPack(Number(log.args.itemTypeId))
+      );
+
+      // Resolve which request this tx pays for, and with what token/amount.
+      let deposit: DepositRow | null;
+      let paymentToken: string;
+      let amount: bigint;
+      let source: DepositSource;
+      let packItemTypeId: number | undefined;
+
+      if (depositedEvent) {
+        // deposit(actionId, …) call
+        if (depositedEvent.args.player.toLowerCase() !== player) {
+          return c.json({ error: 'Transaction player does not match authenticated user' }, 403);
+        }
+        deposit = await findDepositByActionId(toHex(depositedEvent.args.actionId));
+        paymentToken = depositedEvent.args.paymentToken;
+        amount = depositedEvent.args.amount;
+        source = 'deposit';
+      } else if (packEvent) {
+        // buy() of a conversion pack: its price is the deposited amount
+        if (packEvent.args.buyer.toLowerCase() !== player) {
+          return c.json({ error: 'Transaction buyer does not match authenticated user' }, 403);
+        }
+        const tokenId = tokenIdByAddress(packEvent.args.paymentToken);
+        if (tokenId === null) {
+          return c.json({ error: 'Unsupported payment token' }, 400);
+        }
+        deposit =
+          action_id !== undefined
+            ? await findDepositByActionId(action_id)
+            : await findDepositForPayment({
+                userId: user_id,
+                paymentToken: tokenId,
+                amount: packEvent.args.price,
+                txTime: await blockTime(receipt.blockNumber),
+              });
+        paymentToken = packEvent.args.paymentToken;
+        amount = packEvent.args.price;
+        source = 'pack';
+        packItemTypeId = Number(packEvent.args.itemTypeId);
+      } else {
+        return c.json(
+          { error: 'No Deposited or conversion pack ItemBought event in transaction' },
+          400
+        );
+      }
+
+      if (!deposit) {
+        return c.json({ error: 'Conversion request not found' }, 404);
+      }
+      if (deposit.user_id !== user_id) {
+        return c.json({ error: 'Conversion does not belong to authenticated user' }, 403);
+      }
+      if (deposit.confirmation_id !== null) {
+        // Confirmed by a different transaction.
+        return c.json({ error: 'Conversion request was already paid' }, 409);
+      }
+
+      let payoutId: string | null;
+      try {
+        const result = await confirmDepositEvent({
+          deposit,
+          player,
+          paymentToken,
+          amount,
+          txHash: tx_hash,
+          txTime: await blockTime(receipt.blockNumber),
+          source,
+          packItemTypeId,
+        });
+        payoutId = result.payout_id;
+      } catch (err) {
+        if (err instanceof DepositMismatchError) {
+          return c.json({ error: err.message }, 400);
+        }
+        if (!(err instanceof DepositAlreadyConfirmedError)) throw err;
+        // A sync job confirmed it concurrently (possibly against another request).
+        const confirmed = await findDepositByTxHash(tx_hash);
+        if (confirmed?.user_id !== user_id) {
+          return c.json({ error: 'Conversion request was already paid' }, 409);
+        }
+        payoutId = confirmed.payout_id;
+      }
+
+      return payoutResponse(c, payoutId);
+    }
+  );
+
+async function blockTime(blockNumber: bigint): Promise<Date> {
+  const block = await getBlock(blockNumber);
+  return new Date(Number(block.timestamp) * 1000);
+}
+
+// Conversion deposit types always create a payout with the confirmation.
+async function payoutResponse(c: Context<AuthEnv>, payoutId: string | null) {
+  const payout = payoutId ? await getDepositPayout(payoutId) : null;
+  if (!payout) {
+    return c.json({ error: 'Conversion payout not found' }, 500);
+  }
+  return c.json({ payout });
+}

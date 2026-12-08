@@ -4,7 +4,8 @@
  * A "pending claimable reward" is a `user_payouts` row that has no matching
  * `user_claims` row yet — exactly what `getPendingPayouts()` returns and what
  * the frontend lets a user claim on-chain. This script inserts one such row,
- * signed with the same signer key + claim payload the tournament job uses, so
+ * signed with the same signer key + claim payload the tournament job uses
+ * (src/utils/signer.ts), in the tournament payout token, so
  * the resulting signature is actually valid against the on-chain contract.
  *
  * Edit the constants below (USER_ID, AMOUNT), then run:
@@ -15,13 +16,11 @@
  * consumed by getCupmasterSeed().
  */
 
-import crypto from 'node:crypto';
-import { encodePacked, keccak256, parseUnits, toBytes, toHex } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { parseUnits, toHex } from 'viem';
 import { PAYMENT_TOKENS, TOURNAMENT_PAYOUT_TOKEN_ID } from '../src/constants.ts';
 import { sql } from '../src/db/index.ts';
-import { getPrivateKey } from '../src/jobs/process-tournament.ts';
 import { getCupmasterSeed } from '../src/utils/celo-rpc-reader.ts';
+import { getSigner, randomActionId, signClaim } from '../src/utils/signer.ts';
 
 // ---------------------------------------------------------------------------
 // Edit these two constants.
@@ -30,48 +29,13 @@ import { getCupmasterSeed } from '../src/utils/celo-rpc-reader.ts';
 // User to receive the pending reward.
 const USER_ID = '3732930211274365537';
 
-// Reward amount in human-readable token units (e.g. 0.01 USDT).
-const AMOUNT = '0.01';
+// Reward amount in human-readable units of TOURNAMENT_PAYOUT_TOKEN_ID
+// (currently G$, e.g. '100' = 100 G$).
+const AMOUNT = '100';
 
 // ---------------------------------------------------------------------------
 
-// keccak256("claim") — selector mixed into every claim signature payload.
-// Matches CLAIM_SELECTOR in process-tournament.ts.
-const CLAIM_SELECTOR = keccak256(toBytes('claim'));
-
 const payoutToken = PAYMENT_TOKENS[TOURNAMENT_PAYOUT_TOKEN_ID];
-
-function randomActionId(): bigint {
-  return BigInt('0x' + crypto.randomBytes(32).toString('hex'));
-}
-
-/**
- * Mirrors the on-chain hash (identical to signClaim in process-tournament.ts):
- * keccak256(abi.encodePacked(SEED, keccak256("claim"), actionId, msg.sender,
- * paymentToken, amount)) wrapped in the EIP-191 signed-message prefix.
- */
-async function signClaim(
-  signer: ReturnType<typeof privateKeyToAccount>,
-  seed: `0x${string}`,
-  actionId: bigint,
-  recipient: string,
-  amountWei: bigint
-): Promise<string> {
-  const innerHash = keccak256(
-    encodePacked(
-      ['bytes32', 'bytes32', 'uint256', 'address', 'address', 'uint256'],
-      [
-        seed,
-        CLAIM_SELECTOR,
-        actionId,
-        recipient as `0x${string}`,
-        payoutToken.address as `0x${string}`,
-        amountWei,
-      ]
-    )
-  );
-  return signer.signMessage({ message: { raw: innerHash } });
-}
 
 async function main(): Promise<void> {
   const amountWei = parseUnits(AMOUNT, payoutToken.decimals);
@@ -89,11 +53,18 @@ async function main(): Promise<void> {
     }
 
     const seed = await getCupmasterSeed();
-    const signer = privateKeyToAccount(getPrivateKey());
+    const signer = getSigner();
 
     const actionIdBigInt = randomActionId();
     const actionId = toHex(actionIdBigInt);
-    const signature = await signClaim(signer, seed, actionIdBigInt, user.address, amountWei);
+    const signature = await signClaim(
+      signer,
+      seed,
+      actionIdBigInt,
+      user.address,
+      payoutToken.address,
+      amountWei
+    );
 
     const rows = await sql<{ payout_id: string }[]>`
       INSERT INTO user_payouts

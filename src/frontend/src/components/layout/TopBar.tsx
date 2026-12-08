@@ -1,11 +1,26 @@
 import { Link } from 'react-router-dom';
-import { HelpCircle } from 'lucide-react';
+import { HelpCircle, Trophy } from 'lucide-react';
+import { GdIcon } from '@/components/gd/GdIcon';
 import { Logo } from '@/components/ui/Logo';
 import { Avatar } from '@/components/ui/Avatar';
 import { useAuth } from '@/hooks/useAuth';
+import { useTokenBalances } from '@/hooks/useTokenBalances';
+import { GD } from '@/lib/gd';
+import { formatUnits } from 'viem';
+
+// "12.3K" style G$ amount for the top bar; "…" while it loads. The bar shows
+// the wallet's G$ balance (opens Get G$) and the earned G$ (opens Profile).
+function compactGd(wei: bigint | undefined): string {
+  if (wei === undefined) return '…';
+  return Number(formatUnits(wei, GD.decimals)).toLocaleString('en-US', {
+    notation: 'compact',
+    maximumFractionDigits: 1,
+  });
+}
 
 export function TopBar() {
   const { user } = useAuth();
+  const { gdBalance } = useTokenBalances();
   if (!user) return null;
 
   return (
@@ -14,13 +29,25 @@ export function TopBar() {
         <Link to="/fixture" aria-label="Home">
           <Logo />
         </Link>
-        <div className="flex items-center gap-3">
-          <div className="chip text-sm">
-            <span className="text-base">⭐</span>
+        <div className="flex items-center gap-2">
+          <Link
+            to="/get-gd"
+            aria-label="G$ balance. Get G$"
+            className="chip text-sm hover:border-accent-blue/50"
+          >
+            <GdIcon className="h-4 w-4 text-[8px]" />
+            <span className="font-semibold text-text-primary">{compactGd(gdBalance)}</span>
+          </Link>
+          <Link
+            to="/profile"
+            aria-label="Earned G$. Open your profile to claim"
+            className="chip text-sm hover:border-accent-gold/50"
+          >
+            <Trophy className="h-4 w-4 text-accent-gold" />
             <span className="font-semibold text-text-primary">
-              {user.stats.total_score.toLocaleString()}
+              {compactGd(BigInt(user.earnings.earned))}
             </span>
-          </div>
+          </Link>
           <Link
             to="/help"
             aria-label="Help"

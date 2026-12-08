@@ -1,4 +1,5 @@
 import { BadgeRow } from '@/components/profile/BadgeRow';
+import { EarningsCard } from '@/components/profile/EarningsCard';
 import { EditProfileModal } from '@/components/profile/EditProfileModal';
 import { PendingClaims } from '@/components/profile/PendingClaims';
 import { ProfileHeader } from '@/components/profile/ProfileHeader';
@@ -60,11 +61,15 @@ export function ProfilePage() {
         </div>
       </Card>
 
+      <EarningsCard />
+
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-lg font-bold">Rewards</h2>
-            <p className="text-xs text-text-muted">Claim the prizes you've earned.</p>
+            <p className="text-xs text-text-muted">
+              Tournament rewards and conversions waiting to be claimed.
+            </p>
           </div>
         </div>
         <PendingClaims />

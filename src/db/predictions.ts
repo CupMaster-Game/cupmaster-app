@@ -1,3 +1,4 @@
+import { PREDICTION_SUBMIT_POINTS } from '../constants.ts';
 import type { Competition } from './competitions.ts';
 import { createGamePlay, getActiveTournament, insertGameAction } from './game-plays.ts';
 import { sql, withTransaction } from './index.ts';
@@ -8,11 +9,7 @@ const GAME_TYPE_GROUP_PREDICTION = 202 as const;
 const GAME_TYPE_KNOCKOUT_PREDICTION = 203 as const;
 
 // Points awarded on submit for each prediction type.
-const POINTS_BY_GAME_TYPE: Record<201 | 202 | 203, number> = {
-  [GAME_TYPE_MATCH_PREDICTION]: 10,
-  [GAME_TYPE_GROUP_PREDICTION]: 350,
-  [GAME_TYPE_KNOCKOUT_PREDICTION]: 350,
-};
+const POINTS_BY_GAME_TYPE: Record<201 | 202 | 203, number> = PREDICTION_SUBMIT_POINTS;
 
 // Result-scoring rewards (awarded when predictions are resolved against actual
 // results). Match predictions use an inline 30 in processFinishedMatchPredictions.

@@ -41,13 +41,16 @@ export interface PayoutInsert {
 type Sql = postgres.Sql | postgres.ReservedSql | postgres.TransactionSql;
 
 /**
- * Returns the oldest tournament that is finished (end date < now) but has not yet had its results processed
+ * Returns the oldest 'ranking' tournament that is finished (end date < now) but
+ * has not yet had its results processed. 'earnings' tournaments pay as players
+ * earn (db/earnings.ts) and are never processed here.
  */
 export async function findOldestUnprocessedTournament(): Promise<UnprocessedTournamentRow | null> {
   const rows = await sql<UnprocessedTournamentRow[]>`
     SELECT t.tournament_id, t.tournament_start_date, t.tournament_end_date
     FROM   tournaments t
     WHERE  t.tournament_end_date < now()
+      AND  t.payout_mode = 'ranking'
       AND  NOT EXISTS (
         SELECT 1 FROM tournament_results tr
         WHERE  tr.tournament_id = t.tournament_id

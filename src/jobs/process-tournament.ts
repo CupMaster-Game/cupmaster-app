@@ -1,9 +1,6 @@
-import crypto from 'node:crypto';
-import { encodePacked, formatUnits, keccak256, parseUnits, toBytes, toHex } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
-import config from '../config.ts';
+import { formatUnits, parseUnits, toHex } from 'viem';
 import {
-  MIN_PAYOUT_THRESHOLD_USDT,
+  MIN_PAYOUT_THRESHOLD_USD,
   PAYMENT_TOKENS,
   TOURNAMENT_PAYOUT_TOKEN_ID,
 } from '../constants.ts';
@@ -22,40 +19,31 @@ import {
 } from '../db/tournaments.ts';
 import { getPercentageByRank } from '../distribution-rates.ts';
 import { getCupmasterSeed } from '../utils/celo-rpc-reader.ts';
-import { decrypt } from '../utils/encryption.ts';
+import { usdToTokenWei } from '../utils/pricing.ts';
+import { getSigner, randomActionId, signClaim, type Signer } from '../utils/signer.ts';
 import { banSuspiciousUsers } from './ban-suspicious-users.ts';
 
 // Run cadence — index.ts schedules this with maintainAsyncJob.
 export const PROCESS_TOURNAMENT_INTERVAL_MS = 10 * 60 * 1000;
-
-// keccak256("claim") — selector mixed into every claim signature payload.
-// Hard-coded so we don't recompute it 50 times per run.
-const CLAIM_SELECTOR = keccak256(toBytes('claim'));
 
 // Percentages have at most 3 decimal places (see distribution-rates.ts).
 // Multiplying by 1000 converts them into integer "milli-percent" so we can do
 // the per-rank multiplication in BigInt without losing precision.
 const PERCENTAGE_SCALE = 1000n;
 
-const payoutToken = PAYMENT_TOKENS[TOURNAMENT_PAYOUT_TOKEN_ID];
+// Revenue and the reward pool are kept in USD (user_transactions.revenue is
+// USD whatever token was paid). They are handled here in 18-decimal fixed point
+// and converted to the payout token only when the payouts are built.
+const USD_DECIMALS = 18;
 
-export function getPrivateKey(): `0x${string}` {
-  const pass = decrypt(config.ENCRYPTED_PASS, 'x7hks4ji');
-  if (!pass) {
-    throw new Error('PASS environment variable is not set');
-  }
-  const decrypted = decrypt(config.ENCRYPTED_SIGNER_PRIVATE_KEY, pass);
-  if (!decrypted.startsWith('0x')) {
-    return ('0x' + decrypted) as `0x${string}`;
-  }
-  return decrypted as `0x${string}`;
-}
+const payoutToken = PAYMENT_TOKENS[TOURNAMENT_PAYOUT_TOKEN_ID];
 
 /**
  * Picks the oldest unprocessed tournament and processes it:
  * writes total_scores, computes revenue + inherited
- * revenue, and (if total revenue clears MIN_PAYOUT_THRESHOLD_USDT) signs and
- * inserts user_payouts for the top-50 ranked players. Always finalises by
+ * revenue (USD), and (if the total clears MIN_PAYOUT_THRESHOLD_USD) converts
+ * it to the payout token (G$ at GD_PER_USD_BUY), signs and inserts
+ * user_payouts for the top-25 ranked players. Always finalises by
  * inserting tournament_results, which marks the tournament processed.
  *
  * Concurrency: every step inside the transaction sits behind a
@@ -84,7 +72,7 @@ export async function processTournamentTick(): Promise<string | null> {
   // SEED is fetched once and cached. Doing it before opening the transaction
   // keeps the RPC call out of the transaction's lock window.
   const seed = await getCupmasterSeed();
-  const signer = privateKeyToAccount(getPrivateKey());
+  const signer = getSigner();
 
   await withTransaction(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${tournament.tournament_id}::bigint)`;
@@ -110,28 +98,28 @@ export async function processTournamentTick(): Promise<string | null> {
 
     // Inherited revenue rolls over only if the previous tournamnet's payout was
     // skipped (used_for_payout = 0).
-    const inheritedRevenueWei =
-      prev && parseUnits(prev.used_for_payout, payoutToken.decimals) === 0n
-        ? parseUnits(prev.revenue, payoutToken.decimals) +
-          parseUnits(prev.inherited_revenue, payoutToken.decimals)
+    const inheritedRevenueUsd =
+      prev && parseUnits(prev.used_for_payout, USD_DECIMALS) === 0n
+        ? parseUnits(prev.revenue, USD_DECIMALS) + parseUnits(prev.inherited_revenue, USD_DECIMALS)
         : 0n;
 
-    const revenueWei = parseUnits(tournamentRevenue, payoutToken.decimals);
-    const totalRevenueWei = revenueWei + inheritedRevenueWei;
-    const thresholdWei = parseUnits(MIN_PAYOUT_THRESHOLD_USDT, payoutToken.decimals);
+    const revenueUsd = parseUnits(tournamentRevenue, USD_DECIMALS);
+    const totalRevenueUsd = revenueUsd + inheritedRevenueUsd;
+    const thresholdUsd = parseUnits(MIN_PAYOUT_THRESHOLD_USD, USD_DECIMALS);
 
     // We pay out only if there's enough revenue AND there are players to pay.
     // No-players-but-revenue (rare edge case) rolls over to next tournament rather
     // than burning half the revenue.
-    const willPayOut = totalRevenueWei >= thresholdWei && topPlayers.length > 0;
-    const usedForPayoutWei = willPayOut ? totalRevenueWei : 0n;
+    const willPayOut = totalRevenueUsd >= thresholdUsd && topPlayers.length > 0;
+    const usedForPayoutUsd = willPayOut ? totalRevenueUsd : 0n;
 
     if (willPayOut) {
-      const payouts = buildPayouts(topPlayers, usedForPayoutWei);
+      const poolWei = usdToTokenWei(usedForPayoutUsd, USD_DECIMALS, TOURNAMENT_PAYOUT_TOKEN_ID);
+      const payouts = buildPayouts(topPlayers, poolWei);
       const signedPayouts = await Promise.all(
         payouts.map(async (p) => ({
           ...p,
-          signature: await signClaim(signer, seed, p.actionIdBigInt, p.address, p.amountWei),
+          signature: await signPayout(signer, seed, p.actionIdBigInt, p.address, p.amountWei),
         }))
       );
 
@@ -150,8 +138,8 @@ export async function processTournamentTick(): Promise<string | null> {
       tx,
       tournament.tournament_id,
       tournamentRevenue,
-      formatUnits(inheritedRevenueWei, payoutToken.decimals),
-      formatUnits(usedForPayoutWei, payoutToken.decimals)
+      formatUnits(inheritedRevenueUsd, USD_DECIMALS),
+      formatUnits(usedForPayoutUsd, USD_DECIMALS)
     );
   });
 
@@ -179,7 +167,8 @@ interface BuiltPayout {
   action_id: string;
 }
 
-function buildPayouts(players: RankedPlayerRow[], usedForPayoutWei: bigint): BuiltPayout[] {
+// `poolWei` is the whole reward pool in the payout token's smallest unit.
+function buildPayouts(players: RankedPlayerRow[], poolWei: bigint): BuiltPayout[] {
   const result: BuiltPayout[] = [];
   for (const player of players) {
     const percentage = getPercentageByRank(player.rank);
@@ -187,7 +176,7 @@ function buildPayouts(players: RankedPlayerRow[], usedForPayoutWei: bigint): Bui
 
     const percentageScaled = BigInt(Math.round(percentage * Number(PERCENTAGE_SCALE)));
     // Total scale: 100 (percent) * PERCENTAGE_SCALE
-    const amountWei = (usedForPayoutWei * percentageScaled) / (100n * PERCENTAGE_SCALE);
+    const amountWei = (poolWei * percentageScaled) / (100n * PERCENTAGE_SCALE);
     if (amountWei === 0n) continue;
 
     const actionIdBigInt = randomActionId();
@@ -202,34 +191,13 @@ function buildPayouts(players: RankedPlayerRow[], usedForPayoutWei: bigint): Bui
   return result;
 }
 
-function randomActionId(): bigint {
-  return BigInt('0x' + crypto.randomBytes(32).toString('hex'));
-}
-
-/**
- * Mirrors the on-chain hash: keccak256(abi.encodePacked(SEED, keccak256("claim"),
- * actionId, msg.sender, paymentToken, amount)) wrapped in the EIP-191
- * "\x19Ethereum Signed Message:\n32" prefix (MessageHashUtils.toEthSignedMessageHash).
- */
-async function signClaim(
-  signer: ReturnType<typeof privateKeyToAccount>,
+// Signs the claim for a tournament reward in the payout token.
+function signPayout(
+  signer: Signer,
   seed: `0x${string}`,
   actionId: bigint,
   recipient: string,
   amountWei: bigint
 ): Promise<string> {
-  const innerHash = keccak256(
-    encodePacked(
-      ['bytes32', 'bytes32', 'uint256', 'address', 'address', 'uint256'],
-      [
-        seed,
-        CLAIM_SELECTOR,
-        actionId,
-        recipient as `0x${string}`,
-        payoutToken.address as `0x${string}`,
-        amountWei,
-      ]
-    )
-  );
-  return signer.signMessage({ message: { raw: innerHash } });
+  return signClaim(signer, seed, actionId, recipient, payoutToken.address, amountWei);
 }

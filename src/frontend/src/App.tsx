@@ -6,6 +6,7 @@ import { AppStoreProvider } from '@/store/AppStore';
 import { FixturePage } from '@/pages/FixturePage';
 import { StandingsPage } from '@/pages/StandingsPage';
 import { GamesPage } from '@/pages/GamesPage';
+import { GetGdPage } from '@/pages/GetGdPage';
 import { LeaderboardPage } from '@/pages/LeaderboardPage';
 import { ProfilePage } from '@/pages/ProfilePage';
 import { LandingPage } from '@/pages/LandingPage';
@@ -49,6 +50,7 @@ export default function App() {
           <Route path="/games" element={<GamesPage />} />
           <Route path="/leaderboard" element={<LeaderboardPage />} />
           <Route path="/profile" element={<ProfilePage />} />
+          <Route path="/get-gd" element={<GetGdPage />} />
           <Route path="*" element={<Navigate to="/fixture" replace />} />
         </Route>
       )}

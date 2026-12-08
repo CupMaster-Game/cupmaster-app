@@ -92,7 +92,7 @@ export function LeaderboardPage() {
 
   return (
     <div className="space-y-4 pb-4">
-      <PageHeader title="Leaderboard" subtitle="Compete with players around the world!" />
+      <PageHeader title="Leaderboard" subtitle="Players ranked by the G$ they have earned." />
 
       {/*<Tabs<LeaderboardScope>
         value={scope}

@@ -34,6 +34,7 @@
     "../utils/**/*.ts",
     "../abis/**/*.ts",
     "../config.ts",
-    "../constants.ts"
+    "../constants.ts",
+    "../deposits.ts"
   ]
 }

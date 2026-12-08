@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { validator } from 'hono/validator';
 import { z } from 'zod';
+import { claimEarnings, getUserEarnings } from '../../db/earnings.ts';
 import { getCachedLeaderboards } from '../../db/leaderboard.ts';
 import { getPendingPayouts } from '../../db/payouts.ts';
 import {
@@ -16,11 +17,12 @@ import { nameSchema } from './auth.ts';
 
 const getCachedUserResponse = makeSmartCached(
   async (userId: string) => {
-    const [user, inventory, pendingClaims, leaderboards] = await Promise.all([
+    const [user, inventory, pendingClaims, leaderboards, earnings] = await Promise.all([
       getUserWithNumbers(userId),
       getUserInventory(userId),
       getPendingPayouts(userId),
       getCachedLeaderboards(),
+      getUserEarnings(userId),
     ]);
     if (!user) return null;
 
@@ -42,15 +44,19 @@ const getCachedUserResponse = makeSmartCached(
         global_rank: globalRank,
       },
       inventory,
+      // Every signed, unclaimed payout (rewards, conversions, earnings).
       pending_claims: pendingClaims,
+      // Earned G$ (G$ wei strings): see db/earnings.ts.
+      earnings,
     };
   },
   { cacheSeconds: 3, cacheSize: 15_000 }
 );
 
 /**
- * GET  /user         — authenticated user's profile + stats
- * POST /user/rename  — change the authenticated user's display name
+ * GET  /user                 — authenticated user's profile + stats
+ * POST /user/rename          — change the authenticated user's display name
+ * POST /user/earnings/claim  — turn available earned G$ into a signed payout
  */
 export const userRoutes = new Hono<AuthEnv>()
   .use(authMiddleware)
@@ -68,6 +74,27 @@ export const userRoutes = new Hono<AuthEnv>()
     const { user_id } = c.var.user;
     const energies = await getUserEnergies(user_id);
     return c.json({ energies });
+  })
+  // The returned payout is claimed on-chain like any other (claim() then
+  // POST /user_claims/submit). An unclaimed earlier earnings payout is
+  // returned instead of creating a second one.
+  .post('/earnings/claim', async (c) => {
+    const { user_id, address } = c.var.user;
+    const result = await claimEarnings(user_id, address);
+    if (!result.ok) {
+      if (result.error === 'below_minimum') {
+        return c.json(
+          {
+            error: 'Not enough earned G$ to claim yet',
+            available: result.available,
+            min_claim: result.min_claim,
+          },
+          400
+        );
+      }
+      return c.json({ error: 'Earned G$ cannot be claimed right now' }, 400);
+    }
+    return c.json({ payout: result.payout });
   })
   .post(
     '/rename',

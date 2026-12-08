@@ -287,8 +287,8 @@ export function MatchTheFlagGame({ open, onClose }: MatchTheFlagGameProps) {
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-accent-orange/15">
             <Trophy className="h-8 w-8 text-accent-orange" />
           </div>
-          <p className="text-2xl font-extrabold">{score} pts</p>
-          <p className="text-sm text-text-muted">+{score} points earned this round</p>
+          <p className="text-2xl font-extrabold">{score} G$</p>
+          <p className="text-sm text-text-muted">+{score} G$ earned this round</p>
           <Button fullWidth onClick={close}>
             Done
           </Button>

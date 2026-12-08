@@ -82,8 +82,8 @@ function Podium({
         </div>
       </div>
       <p className="text-base font-bold text-brand-400">
-        {entry.total_score.toLocaleString()}
-        <span className="ml-1 text-[10px] text-text-muted">PTS</span>
+        {entry.earned.toLocaleString()}
+        <span className="ml-1 text-[10px] text-text-muted">G$</span>
       </p>
     </div>
   );

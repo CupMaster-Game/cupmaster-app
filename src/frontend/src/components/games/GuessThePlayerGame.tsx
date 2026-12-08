@@ -288,7 +288,7 @@ export function GuessThePlayerGame({ open, onClose }: GuessThePlayerGameProps) {
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-brand-500/15">
             <Trophy className="h-8 w-8 text-brand-400" />
           </div>
-          <p className="text-2xl font-extrabold">{score} pts</p>
+          <p className="text-2xl font-extrabold">{score} G$</p>
           <p className="text-sm text-text-muted">Nice detective work!</p>
           <Button fullWidth onClick={close}>
             Done
@@ -308,12 +308,12 @@ export function GuessThePlayerGame({ open, onClose }: GuessThePlayerGameProps) {
         <div className="space-y-4 text-center">
           {correct ? (
             <>
-              <p className="text-2xl font-extrabold text-brand-300">+{earned} pts</p>
+              <p className="text-2xl font-extrabold text-brand-300">+{earned} G$</p>
               <p className="text-sm text-text-muted">Correct! The player was {answer}.</p>
             </>
           ) : (
             <>
-              <p className="text-2xl font-extrabold text-accent-red">0 pts</p>
+              <p className="text-2xl font-extrabold text-accent-red">0 G$</p>
               <p className="text-sm text-text-muted">The player was {answer}.</p>
             </>
           )}
@@ -349,7 +349,7 @@ export function GuessThePlayerGame({ open, onClose }: GuessThePlayerGameProps) {
           <div className="mb-2 flex items-center justify-between">
             <p className="label text-brand-300">Clues</p>
             <span className="text-xs font-semibold text-text-muted">
-              {POINTS_BY_HINTS[revealedHints - 1] ?? 0} pts available
+              {POINTS_BY_HINTS[revealedHints - 1] ?? 0} G$ available
             </span>
           </div>
           <ol className="space-y-2 text-sm">

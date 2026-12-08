@@ -14,7 +14,7 @@ export function LeaderboardList({ entries }: LeaderboardListProps) {
       <div className="grid grid-cols-[40px_1fr_auto] items-center gap-2 border-b border-border-subtle px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
         <span>Rank</span>
         <span>Player</span>
-        <span>Points</span>
+        <span>Earned G$</span>
       </div>
       {entries.map((entry) => (
         <Row key={entry.user_id} entry={entry} />
@@ -60,7 +60,7 @@ function Row({
         <TeamFlag flag={entry.flag} size="sm" />
       </div>
       <span className="text-sm font-bold text-brand-400">
-        {entry.total_score.toLocaleString()}
+        {entry.earned.toLocaleString()} <span className="text-[10px] text-text-muted">G$</span>
       </span>
     </div>
   );

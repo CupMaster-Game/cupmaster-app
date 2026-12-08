@@ -3,6 +3,7 @@ import { Modal } from '@/components/ui/Modal';
 import type { KnockoutMatch, KnockoutTeam } from '@/data/standings';
 import { truncateTeamName } from '@/lib/team';
 import { cn } from '@/lib/cn';
+import { GAME_ENERGY_PRICES_GD } from '@backend/constants';
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
@@ -172,7 +173,7 @@ export function KnockoutPredictionWizard({
               ? 'Submitting…'
               : isLastStep
                 ? requiresPayment
-                  ? 'Lock In Champion (0.05$)'
+                  ? `Lock In Champion (${GAME_ENERGY_PRICES_GD[203]} G$)`
                   : 'Lock In Champion'
                 : 'Next'}
           </Button>

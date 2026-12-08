@@ -16,12 +16,13 @@ import { Tabs } from '@/components/ui/Tabs';
 import { LeagueKnockoutStandings } from '@/components/standings/LeagueKnockoutStandings';
 import { KNOCKOUT_BRACKET, type KnockoutMatch, type KnockoutTeam } from '@/data/standings';
 import { useCompetition } from '@/hooks/useCompetition';
-import { usePlayGame } from '@/hooks/usePlayGame';
+import { buyErrorMessage, usePlayGame } from '@/hooks/usePlayGame';
 import { usePredictions } from '@/hooks/usePredictions';
 import { api, getAuthedApi } from '@/lib/api';
 import type { ApiFixture } from '@/types';
 import { Table2, Trophy } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAccount } from 'wagmi';
 
 interface ApiTeam {
@@ -340,7 +341,7 @@ function GroupsKnockoutStandings({ subtitle }: { subtitle: string }) {
   const hasKnockoutPrediction = predictions.knockout_prediction !== null;
 
   // When a wizard opens for a brand-new prediction, check whether the user has
-  // energy. If not, the Finish button shows the 0.05$ cost so the user knows
+  // energy. If not, the Finish button shows the G$ cost so the user knows
   // the buy transaction will be triggered on submit.
   useEffect(() => {
     /* eslint-disable react-hooks/set-state-in-effect */
@@ -462,15 +463,8 @@ function GroupsKnockoutStandings({ subtitle }: { subtitle: string }) {
     [submitPrediction, hasKnockoutPrediction, address, buyEnergy]
   );
 
-  const buyErrorMsg =
-    buyError === 'insufficient_balance'
-      ? 'Not enough balance to buy energy. Please top up USDT/USDC/USDm.'
-      : buyError === 'submit_failed'
-        ? 'Purchase confirmed on-chain but failed to register. Try again in a moment.'
-        : buyError === 'no_wallet'
-          ? 'Please connect your wallet first.'
-          : null;
-  const displayError = actionError ?? buyErrorMsg;
+  const buyErrorMsg = buyErrorMessage(buyError);
+  const displayError = actionError ?? buyErrorMsg?.text ?? null;
 
   return (
     <div className="space-y-4 pb-4">
@@ -486,8 +480,13 @@ function GroupsKnockoutStandings({ subtitle }: { subtitle: string }) {
       />
 
       {displayError && (
-        <div className="rounded-xl border border-accent-red/40 bg-accent-red/10 p-3 text-sm text-accent-red">
-          {displayError}
+        <div className="flex items-center gap-3 rounded-xl border border-accent-red/40 bg-accent-red/10 p-3 text-sm text-accent-red">
+          <span className="flex-1">{displayError}</span>
+          {!actionError && buyErrorMsg?.needsGd && (
+            <Link to="/get-gd" className="btn-primary flex-none px-3 py-1.5 text-xs">
+              Get G$
+            </Link>
+          )}
         </div>
       )}
 

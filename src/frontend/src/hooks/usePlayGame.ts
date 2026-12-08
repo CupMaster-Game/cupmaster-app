@@ -1,21 +1,32 @@
 import { getAuthedApi } from '@/lib/api';
 import { ATTRIBUTION_SUFFIX } from '@/lib/attribution';
+import {
+  APPROVAL_AMOUNTS,
+  FEE_BUFFER_USD,
+  GAME_ADDRESS,
+  hasFeeBalance,
+  to18,
+  tokenAddress,
+} from '@/lib/gd';
+import { isUserRejection, waitForSuccess } from '@/lib/tx';
 import cupmasterGameAbi from '@backend/abis/cupmaster-game.abi';
 import erc20Abi from '@backend/abis/erc20.abi';
-import { CUPMASTER_GAME_ADDRESS, PAYMENT_TOKENS, type GameTypeId } from '@backend/constants';
-import { useCallback, useState } from 'react';
 import {
-  TransactionNotFoundError,
-  TransactionReceiptNotFoundError,
-  UserRejectedRequestError,
-  type PublicClient,
-  type TransactionReceipt,
-} from 'viem';
+  GD_TOKEN_ID,
+  PAYMENT_TOKENS,
+  STABLE_TOKEN_IDS,
+  type GameTypeId,
+  type PaymentTokenId,
+  type StableTokenId,
+} from '@backend/constants';
+import { useCallback, useState } from 'react';
+import { parseUnits } from 'viem';
 import { useAccount, usePublicClient, useWriteContract } from 'wagmi';
 
-// Mirrors the example app's flow: pick the user's best stablecoin balance as
-// the payment token, approve if needed, call buy(itemTypeId, paymentToken),
-// then submit the tx hash to the backend for verification + energy credit.
+// Buys one energy for a game type. Pays with G$ when the wallet holds enough
+// of it, otherwise with the stablecoin it holds the most of (the old flow):
+// approve once if needed, call buy(gameType, token), then submit the tx hash to
+// the backend for verification + energy credit.
 
 export type TxStatus =
   | null
@@ -26,44 +37,40 @@ export type TxStatus =
   | 'error'
   | 'success';
 
-export type BuyError = null | 'no_wallet' | 'insufficient_balance' | 'submit_failed';
+export type BuyError =
+  | null
+  | 'no_wallet'
+  | 'insufficient_balance'
+  | 'insufficient_fee'
+  | 'not_available'
+  | 'submit_failed';
 
-const EXTRA_BALANCE_USD = 0.01;
-const GAME_ADDRESS = CUPMASTER_GAME_ADDRESS as `0x${string}`;
+const TOKEN_IDS: readonly PaymentTokenId[] = [GD_TOKEN_ID, ...STABLE_TOKEN_IDS];
 
-interface TokenInfo {
-  address: `0x${string}`;
-  decimals: number;
-}
-const TOKENS: readonly TokenInfo[] = [
-  { address: PAYMENT_TOKENS[1].address as `0x${string}`, decimals: PAYMENT_TOKENS[1].decimals },
-  { address: PAYMENT_TOKENS[2].address as `0x${string}`, decimals: PAYMENT_TOKENS[2].decimals },
-  { address: PAYMENT_TOKENS[3].address as `0x${string}`, decimals: PAYMENT_TOKENS[3].decimals },
-];
-
-function get18DecimalsNormalized(amount: bigint, decimals: number): bigint {
-  if (decimals === 18) return amount;
-  if (decimals < 18) return amount * 10n ** BigInt(18 - decimals);
-  return amount / 10n ** BigInt(decimals - 18);
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function waitForReceiptResilient(
-  client: PublicClient,
-  hash: `0x${string}`,
-  { timeoutMs = 60_000, pollMs = 1_500 }: { timeoutMs?: number; pollMs?: number } = {}
-): Promise<TransactionReceipt> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      return await client.getTransactionReceipt({ hash });
-    } catch (err) {
-      const transient =
-        err instanceof TransactionReceiptNotFoundError || err instanceof TransactionNotFoundError;
-      if (!transient || Date.now() >= deadline) throw err;
-      await sleep(pollMs);
-    }
+/** User-facing text for a BuyError. `needsGd` errors are solved on Get G$. */
+export function buyErrorMessage(error: BuyError): { text: string; needsGd: boolean } | null {
+  switch (error) {
+    case 'insufficient_balance':
+      return {
+        text: 'Not enough balance to buy energy. Top up G$ or USDT/USDC/USDm.',
+        needsGd: false,
+      };
+    case 'insufficient_fee':
+      return {
+        text: 'You need a little stablecoin (about $0.01) in your wallet to pay the network fee.',
+        needsGd: false,
+      };
+    case 'not_available':
+      return { text: 'Energy cannot be bought right now. Please try again later.', needsGd: false };
+    case 'submit_failed':
+      return {
+        text: 'Purchase confirmed on-chain but failed to register. Try again in a moment.',
+        needsGd: false,
+      };
+    case 'no_wallet':
+      return { text: 'Please connect your wallet first.', needsGd: false };
+    case null:
+      return null;
   }
 }
 
@@ -91,109 +98,108 @@ export function usePlayGame() {
       setBuyError(null);
       setTxStatus('awaiting_wallet');
 
+      const stop = (error: BuyError) => {
+        setTxStatus(null);
+        setBuyError(error);
+        return false;
+      };
+
       try {
-        // 1. Fetch balances for all three stablecoins.
-        const balances = await Promise.all(
-          TOKENS.map((t) =>
-            publicClient.readContract({
-              address: t.address,
-              abi: erc20Abi,
-              functionName: 'balanceOf',
-              args: [address],
-            })
-          )
-        );
+        // 1. Price of this item in every token, and the wallet's balances.
+        const [prices, balances] = await Promise.all([
+          Promise.all(
+            TOKEN_IDS.map((id) =>
+              publicClient.readContract({
+                address: GAME_ADDRESS,
+                abi: cupmasterGameAbi,
+                functionName: 'priceByItem',
+                args: [BigInt(gameType), tokenAddress(id)],
+              })
+            )
+          ),
+          Promise.all(
+            TOKEN_IDS.map((id) =>
+              publicClient.readContract({
+                address: tokenAddress(id),
+                abi: erc20Abi,
+                functionName: 'balanceOf',
+                args: [address],
+              })
+            )
+          ),
+        ]);
+        const priceOf = (id: PaymentTokenId) => prices[TOKEN_IDS.indexOf(id)] ?? 0n;
+        const balanceOf = (id: PaymentTokenId) => balances[TOKEN_IDS.indexOf(id)] ?? 0n;
 
-        // 2. Pick the token with the largest balance. Priority order in
-        // `TOKENS` (USDT > USDC > USDm) breaks ties since we only swap on a
-        // strict-greater normalized balance.
-        let selected = TOKENS[0];
-        if (!selected) throw new Error('No payment tokens configured');
-        let selectedBalance = balances[0] ?? 0n;
-        for (let i = 1; i < balances.length; i++) {
-          const token = TOKENS[i];
-          if (!token) continue;
-          const candidate = balances[i] ?? 0n;
-          const a = get18DecimalsNormalized(candidate, token.decimals);
-          const b = get18DecimalsNormalized(selectedBalance, selected.decimals);
-          if (a > b) {
-            selected = token;
-            selectedBalance = candidate;
+        // 2. Pick the token: G$ when the wallet covers the G$ price, otherwise
+        //    the stablecoin with the largest balance (ties: USDT > USDC > USDm),
+        //    which must cover the price plus ~$0.01 for the network fee.
+        let token: PaymentTokenId | null = null;
+        const gdPrice = priceOf(GD_TOKEN_ID);
+        if (gdPrice > 0n && balanceOf(GD_TOKEN_ID) >= gdPrice) {
+          // MiniPay pays network fees in stablecoin.
+          const stables = Object.fromEntries(STABLE_TOKEN_IDS.map((id) => [id, balanceOf(id)]));
+          if (!hasFeeBalance(stables)) return stop('insufficient_fee');
+          token = GD_TOKEN_ID;
+        } else {
+          let best: StableTokenId = STABLE_TOKEN_IDS[0];
+          for (const id of STABLE_TOKEN_IDS) {
+            const a = to18(balanceOf(id), PAYMENT_TOKENS[id].decimals);
+            const b = to18(balanceOf(best), PAYMENT_TOKENS[best].decimals);
+            if (a > b) best = id;
           }
+          const price = priceOf(best);
+          const fee = parseUnits(FEE_BUFFER_USD, PAYMENT_TOKENS[best].decimals);
+          if (price === 0n) {
+            return stop(
+              TOKEN_IDS.every((id) => priceOf(id) === 0n) ? 'not_available' : 'insufficient_balance'
+            );
+          }
+          if (balanceOf(best) < price + fee) return stop('insufficient_balance');
+          token = best;
         }
-        const selectedAddr = selected.address;
-        const selectedDecimals = BigInt(selected.decimals);
+        const price = priceOf(token);
+        const payWith = tokenAddress(token);
 
-        // 3. Get the price for this item + token.
-        const price = await publicClient.readContract({
-          address: GAME_ADDRESS,
-          abi: cupmasterGameAbi,
-          functionName: 'priceByItem',
-          args: [BigInt(gameType), selectedAddr],
-        });
-
-        // 4. Need price + 1 cent (in selected token's units).
-        const extraAmount =
-          BigInt(Math.round(EXTRA_BALANCE_USD * 1000)) * 10n ** (selectedDecimals - 3n);
-        if (selectedBalance < price + extraAmount) {
-          setTxStatus(null);
-          setBuyError('insufficient_balance');
-          return false;
-        }
-
-        // 5. Approve if allowance < price.
+        // 3. Approve once (a large amount) if needed.
         const allowance = await publicClient.readContract({
-          address: selectedAddr,
+          address: payWith,
           abi: erc20Abi,
           functionName: 'allowance',
           args: [address, GAME_ADDRESS],
         });
-
         if (allowance < price) {
-          // Approve a small spend buffer (5 units of the token) to avoid
-          // re-approving every single buy.
-          const approvalAmount = 5n * 10n ** selectedDecimals;
+          const big = parseUnits(APPROVAL_AMOUNTS[token], PAYMENT_TOKENS[token].decimals);
           const approveTxHash = await writeContractAsync({
-            address: selectedAddr,
+            address: payWith,
             abi: erc20Abi,
             functionName: 'approve',
-            args: [GAME_ADDRESS, approvalAmount],
+            args: [GAME_ADDRESS, price > big ? price : big],
             dataSuffix: ATTRIBUTION_SUFFIX,
           });
           setTxStatus('confirming');
-          const approveReceipt = await waitForReceiptResilient(publicClient, approveTxHash);
-          if (approveReceipt.status === 'reverted') {
-            throw new Error('Approve transaction reverted');
-          }
+          await waitForSuccess(publicClient, approveTxHash, 'Approve');
           setTxStatus('awaiting_wallet');
         }
 
-        // 6. Call buy(itemTypeId, paymentToken).
+        // 4. buy(itemTypeId, token)
         const buyTxHash = await writeContractAsync({
           address: GAME_ADDRESS,
           abi: cupmasterGameAbi,
           functionName: 'buy',
-          args: [BigInt(gameType), selectedAddr],
+          args: [BigInt(gameType), payWith],
           dataSuffix: ATTRIBUTION_SUFFIX,
         });
         setTxStatus('confirming');
-        const buyReceipt = await waitForReceiptResilient(publicClient, buyTxHash);
-        if (buyReceipt.status === 'reverted') {
-          throw new Error('Buy transaction reverted');
-        }
+        await waitForSuccess(publicClient, buyTxHash, 'Buy');
 
-        // 7. Submit tx hash to backend so it credits the energy.
+        // 5. Submit the tx hash so the backend credits the energy.
         setTxStatus('submitting');
         const authed = getAuthedApi(address);
-        if (!authed) {
-          setBuyError('submit_failed');
-          setTxStatus('error');
-          return false;
-        }
-        const submitRes = await authed.purchase.submit.$post({
+        const submitRes = await authed?.purchase.submit.$post({
           json: { tx_hash: buyTxHash },
         });
-        if (!submitRes.ok) {
+        if (!submitRes?.ok) {
           setBuyError('submit_failed');
           setTxStatus('error');
           return false;
@@ -202,16 +208,7 @@ export function usePlayGame() {
         setTxStatus('success');
         return true;
       } catch (err) {
-        const e = err as { code?: number; message?: string; cause?: unknown };
-        const lowered = e.message?.toLowerCase() ?? '';
-        const isRejection =
-          err instanceof UserRejectedRequestError ||
-          e.cause instanceof UserRejectedRequestError ||
-          e.code === 4001 ||
-          lowered.includes('rejected') ||
-          lowered.includes('denied by user');
-
-        if (isRejection) {
+        if (isUserRejection(err)) {
           setTxStatus('rejected');
         } else {
           console.error('Purchase error', err);

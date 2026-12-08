@@ -1,11 +1,12 @@
 import { Hono } from 'hono';
 import { validator } from 'hono/validator';
-import { formatUnits, parseEventLogs } from 'viem';
+import { parseEventLogs } from 'viem';
 import { z } from 'zod';
 import cupmasterGameAbi from '../../abis/cupmaster-game.abi.ts';
-import { CUPMASTER_GAME_ADDRESS, GAME_TYPE_IDS, PAYMENT_TOKENS } from '../../constants.ts';
+import { CUPMASTER_GAME_ADDRESS, GAME_TYPE_IDS, isConversionPack } from '../../constants.ts';
 import { findTransactionByHash, processPurchase } from '../../db/purchases.ts';
 import { getBlock, getTransactionReceipt } from '../../utils/celo-rpc-reader.ts';
+import { revenueUsdForPayment } from '../../utils/pricing.ts';
 import { authMiddleware, type AuthEnv } from '../middleware/auth.ts';
 
 const VALID_ITEM_TYPES = new Set<number>(GAME_TYPE_IDS);
@@ -74,7 +75,11 @@ export const purchaseRoutes = new Hono<AuthEnv>()
         return c.json({ error: 'Transaction buyer does not match authenticated user' }, 403);
       }
 
-      // 6. Validate item type
+      // 6. Validate item type. Conversion packs pay a conversion request and
+      // go through /convert/submit instead.
+      if (isConversionPack(itemTypeId)) {
+        return c.json({ error: 'Conversion packs are submitted to /convert/submit' }, 400);
+      }
       if (!VALID_ITEM_TYPES.has(itemTypeId)) {
         return c.json({ error: 'Invalid item type' }, 400);
       }
@@ -92,10 +97,9 @@ export const purchaseRoutes = new Hono<AuthEnv>()
         price,
       };
 
-      const paymentToken = Object.values(PAYMENT_TOKENS).find(
-        (t) => t.address.toLowerCase() === event.args.paymentToken.toLowerCase()
-      );
-      const revenue = paymentToken ? formatUnits(event.args.price, paymentToken.decimals) : '0';
+      // Revenue is kept in USD whatever the token: stablecoins at face value,
+      // G$ energy at the item's USD price.
+      const revenue = revenueUsdForPayment(event.args.paymentToken, event.args.price, itemTypeId);
 
       const result = await processPurchase(
         user_id,

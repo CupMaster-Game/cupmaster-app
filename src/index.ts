@@ -12,6 +12,8 @@ import {
   PROCESS_TOURNAMENT_INTERVAL_MS,
   runProcessTournamentJob,
 } from './jobs/process-tournament.ts';
+import { runSyncClaimsJob, SYNC_CLAIMS_INTERVAL_MS } from './jobs/sync-claims.ts';
+import { runSyncDepositsJob, SYNC_DEPOSITS_INTERVAL_MS } from './jobs/sync-deposits.ts';
 import { runSyncPurchasesJob, SYNC_PURCHASES_INTERVAL_MS } from './jobs/sync-purchases.ts';
 import { runSyncScheduleJob, SYNC_SCHEDULE_INTERVAL_MS } from './jobs/sync-schedule.ts';
 import { maintainAsyncJob } from './utils/index.ts';
@@ -29,6 +31,16 @@ maintainAsyncJob(runProcessTournamentJob, PROCESS_TOURNAMENT_INTERVAL_MS).catch(
 
 maintainAsyncJob(runSyncPurchasesJob, SYNC_PURCHASES_INTERVAL_MS).catch((err: unknown) => {
   console.error('Sync purchases job error:', err);
+  process.exit(1);
+});
+
+maintainAsyncJob(runSyncClaimsJob, SYNC_CLAIMS_INTERVAL_MS).catch((err: unknown) => {
+  console.error('Sync claims job error:', err);
+  process.exit(1);
+});
+
+maintainAsyncJob(runSyncDepositsJob, SYNC_DEPOSITS_INTERVAL_MS).catch((err: unknown) => {
+  console.error('Sync deposits job error:', err);
   process.exit(1);
 });
 

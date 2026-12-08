@@ -1,6 +1,8 @@
 import { Pencil, Trophy } from 'lucide-react';
+import { GdIcon } from '@/components/gd/GdIcon';
 import { Avatar } from '@/components/ui/Avatar';
 import type { AuthedUser } from '@/hooks/useAuth';
+import { formatGd } from '@/lib/gd';
 
 interface ProfileHeaderProps {
   user: AuthedUser;
@@ -44,10 +46,10 @@ export function ProfileHeader({ user, onEdit }: ProfileHeaderProps) {
       </div>
       <div className="relative grid grid-cols-2 gap-px overflow-hidden border-t border-border-subtle bg-border-subtle">
         <Stat
-          icon={<span className="text-base">⭐</span>}
-          label="Total Points"
-          value={user.stats.total_score.toLocaleString()}
-          unit="PTS"
+          icon={<GdIcon className="h-4 w-4 text-[8px]" />}
+          label="Earned"
+          value={formatGd(user.earnings.earned)}
+          unit="G$"
           accent="brand"
         />
         <Stat

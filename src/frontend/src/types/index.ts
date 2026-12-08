@@ -107,7 +107,8 @@ export interface LeaderboardEntry {
   name: string;
   address: string;
   flag: string;
-  total_score: number;
+  /** Earned G$ (whole G$) in the current earnings tournament. */
+  earned: number;
   isYou?: boolean;
 }
 
@@ -121,7 +122,7 @@ export interface GameSummary {
   gameType: 101 | 102 | 103;
   title: string;
   description: string;
-  /** Display price for one energy, e.g. "0.01$". */
+  /** Display price for one energy, e.g. "85 G$" or "$0.01". */
   priceLabel: string;
   playedCount: number;
   accent: 'purple' | 'green' | 'orange';
@@ -163,7 +164,9 @@ export interface PendingClaim {
   action_id: string;
   // Token amount in the payment token's smallest unit (stringified bigint).
   amount: string;
-  // Key into PAYMENT_TOKENS (1 = USDT, 2 = USDC, 3 = USDm).
+  // Key into PAYMENT_TOKENS (1 = USDT, 2 = USDC, 3 = USDm, 4 = G$).
+  // payout_type is 'tournament_reward', 'conversion' (stablecoin ⇄ G$) or
+  // 'earnings' (claimed earned G$).
   payment_token: number;
   signature: string;
 }

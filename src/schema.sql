@@ -191,20 +191,26 @@ CREATE TABLE team_standings (
     PRIMARY KEY (competition_id, team_id)
 ) WITH (fillfactor = 80);
 
--- tournaments (no-update)
+-- tournaments (no-update; scripts/close-tournament.ts ends a 'ranking' one early)
+-- payout_mode:
+--   'ranking'  — when it ends, process-tournament pays the top players from
+--                the period's revenue (the model up to the G$ release)
+--   'earnings' — players earn G$ per point as they play and claim it
+--                (db/earnings.ts); it has a far-future end date
 CREATE TABLE tournaments (
     tournament_id           BIGINT DEFAULT generate_id() PRIMARY KEY,
     tournament_start_date   TIMESTAMPTZ   NOT NULL,
-    tournament_end_date     TIMESTAMPTZ   NOT NULL
+    tournament_end_date     TIMESTAMPTZ   NOT NULL,
+    payout_mode             TEXT          NOT NULL DEFAULT 'ranking' CHECK (payout_mode IN ('ranking', 'earnings'))
 );
 
 -- Tournament Results, added when processed (no-update) (one-to-one, enforced by unique FK)
 CREATE TABLE tournament_results (
     tournament_result_id BIGINT DEFAULT generate_id() PRIMARY KEY,
     tournament_id        BIGINT NOT NULL UNIQUE REFERENCES tournaments(tournament_id),
-    revenue              NUMERIC NOT NULL CHECK (revenue >= 0),
-    inherited_revenue    NUMERIC NOT NULL CHECK (inherited_revenue >= 0), -- revenue inherited from previous tournament
-    used_for_payout      NUMERIC NOT NULL CHECK (used_for_payout >= 0), -- portion of revenue used for payouts (after platform fee)
+    revenue              NUMERIC NOT NULL CHECK (revenue >= 0), -- USD
+    inherited_revenue    NUMERIC NOT NULL CHECK (inherited_revenue >= 0), -- USD inherited from previous tournament
+    used_for_payout      NUMERIC NOT NULL CHECK (used_for_payout >= 0), -- USD pool paid out (in TOURNAMENT_PAYOUT_TOKEN_ID)
     processed_at         TIMESTAMPTZ GENERATED ALWAYS AS (date_from_id(tournament_result_id)) STORED
 );
 
@@ -237,7 +243,9 @@ CREATE TABLE game_actions (
     extra_data         JSONB
 );
 
--- On-chain transactions (no-update) (revenue is present for buy transactions, otherwise 0)
+-- On-chain transactions (no-update) (revenue is present for buy transactions, otherwise 0).
+-- revenue is in USD whatever token was paid: stablecoins at face value, G$ ÷ GD_PER_USD_ITEM.
+-- Conversion packs and deposits are never revenue.
 CREATE TABLE user_transactions (
     transaction_id BIGINT      DEFAULT generate_id() PRIMARY KEY,
     user_id        BIGINT      NOT NULL REFERENCES users(user_id),
@@ -277,12 +285,12 @@ CREATE TABLE user_item_usages (
 CREATE TABLE user_payouts (
     payout_id            BIGINT      DEFAULT generate_id() PRIMARY KEY,
     user_id              BIGINT      NOT NULL REFERENCES users(user_id),
-    payout_type          TEXT        NOT NULL CHECK (payout_type IN ('tournament_reward')),
+    payout_type          TEXT        NOT NULL CHECK (payout_type IN ('tournament_reward', 'conversion', 'earnings')),
     action_id            TEXT        NOT NULL UNIQUE,  -- unique uint256 as hex string
-    amount               NUMERIC     NOT NULL,
-    payment_token        SMALLINT    NOT NULL, -- 1=USDT, 2=USDC, 3=USDm
+    amount               NUMERIC     NOT NULL,         -- payment token, smallest unit
+    payment_token        SMALLINT    NOT NULL, -- 1=USDT, 2=USDC, 3=USDm, 4=G$
     signature            TEXT        NOT NULL,
-    tournament_id        BIGINT      REFERENCES tournaments(tournament_id) -- for rewards
+    tournament_id        BIGINT      REFERENCES tournaments(tournament_id) -- for rewards and earnings
 );
 
 -- User claims (no-update) (one-to-one with payouts, enforced by unique FK)
@@ -290,6 +298,34 @@ CREATE TABLE user_claims (
     claim_id             BIGINT   DEFAULT generate_id() PRIMARY KEY,
     payout_id            BIGINT   NOT NULL UNIQUE REFERENCES user_payouts(payout_id),
     claim_transaction_id BIGINT   NOT NULL REFERENCES user_transactions(transaction_id)
+);
+
+-- Signed deposit requests (no-update). Created when a user asks to convert;
+-- holds the backend-signed params for the on-chain deposit() call. The app pays
+-- the request by buying the conversion pack priced at `amount` instead (MiniPay
+-- blocks deposit()). The deposit_type decides what the deposit is for and
+-- whether it produces a payout (see DEPOSIT_TYPES in constants.ts).
+-- Conversions (e.g. usdt_to_gd) are paid out as a 'conversion' user_payouts
+-- row once confirmed.
+CREATE TABLE user_deposits (
+    deposit_id            BIGINT      DEFAULT generate_id() PRIMARY KEY, -- has created_at in it
+    user_id               BIGINT      NOT NULL REFERENCES users(user_id),
+    deposit_type          TEXT        NOT NULL CHECK (deposit_type IN ('usdt_to_gd', 'usdc_to_gd', 'usdm_to_gd', 'gd_to_usdt', 'gd_to_usdc', 'gd_to_usdm')),
+    action_id             TEXT        NOT NULL UNIQUE,  -- unique uint256 as hex string
+    payment_token         SMALLINT    NOT NULL,         -- token deposited: 1=USDT, 2=USDC, 3=USDm, 4=G$
+    amount                NUMERIC     NOT NULL CHECK (amount > 0),  -- deposited token, smallest unit
+    quoted_payout_amount  NUMERIC     CHECK (quoted_payout_amount > 0), -- payout token smallest unit; NULL for types without a payout
+    signature             TEXT        NOT NULL,
+    expires_at            TIMESTAMPTZ NOT NULL          -- frontend must not submit the deposit after this
+);
+
+-- Confirmed on-chain deposits (no-update) (one-to-one with user_deposits).
+-- The payout (if the deposit type has one) is inserted in the same transaction.
+CREATE TABLE user_deposit_confirmations (
+    confirmation_id        BIGINT DEFAULT generate_id() PRIMARY KEY,
+    deposit_id             BIGINT NOT NULL UNIQUE REFERENCES user_deposits(deposit_id),
+    deposit_transaction_id BIGINT NOT NULL REFERENCES user_transactions(transaction_id),
+    payout_id              BIGINT UNIQUE REFERENCES user_payouts(payout_id) -- NULL for deposit types without a payout
 );
 
 -- Tournament total scores (no-update)
@@ -341,12 +377,14 @@ CREATE TABLE user_numbers (
 -- ============================================================
 
 CREATE INDEX ON game_plays (user_id, tournament_id);
+CREATE INDEX ON game_plays (tournament_id, game_type);
 CREATE UNIQUE INDEX match_schedules_source_match_uq
   ON match_schedules (competition_id, source_match_id) WHERE source_match_id IS NOT NULL;
 CREATE INDEX match_schedules_competition_time_idx ON match_schedules (competition_id, match_time);
 CREATE INDEX ON energy_issuance (user_id);
 CREATE INDEX ON user_items (user_id);
 CREATE INDEX ON user_payouts (user_id);
+CREATE INDEX ON user_deposits (user_id);
 -- For user_mutable_data, we will often query the latest record for a user, so we index by user_id and user_change_id desc to optimize that query
 CREATE INDEX idx_user_mutable_data_latest ON user_mutable_data (user_id, user_change_id DESC);
 

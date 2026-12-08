@@ -29,6 +29,14 @@ export interface AuthedUser {
     global_rank: number | null;
   };
   pending_claims: PendingClaim[];
+  // Earned G$, as G$ wei strings (backend db/earnings.ts UserEarnings).
+  earnings: {
+    earned: string;
+    claimed: string;
+    pending: string;
+    available: string;
+    min_claim: string;
+  };
 }
 
 interface AuthContextValue {

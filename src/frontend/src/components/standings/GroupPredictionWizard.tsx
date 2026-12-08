@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { cn } from '@/lib/cn';
+import { GAME_ENERGY_PRICES_GD } from '@backend/constants';
 import type { GroupTableTeam } from '@/components/standings/GroupTable';
 
 export interface WizardGroup {
@@ -129,7 +130,7 @@ export function GroupPredictionWizard({
               ? 'Submitting…'
               : stepIdx === totalSteps - 1
                 ? requiresPayment
-                  ? 'Finish (0.05$)'
+                  ? `Finish (${GAME_ENERGY_PRICES_GD[202]} G$)`
                   : 'Finish'
                 : 'Next'}
           </Button>

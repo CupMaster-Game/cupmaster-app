@@ -1,7 +1,20 @@
 import type { LucideIcon } from 'lucide-react';
-import { ArrowLeft, BarChart3, CalendarDays, Gamepad2, LifeBuoy, Trophy } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { ArrowLeft, BarChart3, BookOpen, CalendarDays, Gamepad2, LifeBuoy, Trophy } from 'lucide-react';
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { GdGuideModal } from '@/components/announcements/WhatsNewModal';
+import { useAuth } from '@/hooks/useAuth';
 import { useCompetition } from '@/hooks/useCompetition';
+import {
+  EARNINGS_MIN_CLAIM_GD,
+  GAME_ENERGY_PRICES_GD,
+  GAME_ENERGY_PRICES_USD,
+  GD_PER_USD_BUY,
+  GD_PER_USD_SELL,
+} from '@backend/constants';
+
+const MIN_CLAIM = Number(EARNINGS_MIN_CLAIM_GD).toLocaleString('en-US');
+const PLAY_PRICE = `${GAME_ENERGY_PRICES_GD[101]} G$, or $` + GAME_ENERGY_PRICES_USD[101];
 
 const SUPPORT_URL = 'https://t.me/cupmaster_support_bot';
 
@@ -16,7 +29,7 @@ function features(competitionName: string): readonly Feature[] {
   {
     icon: CalendarDays,
     title: 'Fixture & Predictions',
-    description: `Browse the ${competitionName} schedule and submit predictions for upcoming matches. Lock in your prediction before kickoff to earn points.`,
+    description: `Browse the ${competitionName} schedule and submit predictions for upcoming matches. Lock in your prediction before kickoff to earn G$.`,
   },
   {
     icon: BarChart3,
@@ -27,19 +40,22 @@ function features(competitionName: string): readonly Feature[] {
   {
     icon: Gamepad2,
     title: 'Mini Games',
-    description: 'Play Football Trivia, Guess the Player, and Match the Flag to earn extra points.',
+    description: `Play Football Trivia, Guess the Player, and Match the Flag to earn G$. A play costs ${PLAY_PRICE} in stablecoin when you have no G$.`,
   },
   {
     icon: Trophy,
     title: 'Leaderboard & Rewards',
     description:
-      'Climb the global leaderboard with predictions and game scores. Top players win rewards at the end of the tournament.',
+      `Every game and prediction earns G$, and the leaderboard ranks players by it. Claim your earned G$ on your Profile once you have ${MIN_CLAIM} G$.`,
   },
   ];
 }
 
 export function HelpPage() {
   const { competition } = useCompetition();
+  const { authStatus } = useAuth();
+  const navigate = useNavigate();
+  const [guideOpen, setGuideOpen] = useState(false);
   const competitionName = competition?.name ?? 'football';
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col bg-bg-base">
@@ -71,7 +87,7 @@ export function HelpPage() {
           <p className="mt-2 text-sm leading-relaxed text-text-secondary">
             CupMaster is a game about the {competition?.name ?? 'big football competitions'} and
             general football. Predict match results, play mini games, and climb the leaderboard to
-            earn rewards.
+            earn G$.
           </p>
 
           <section className="mt-6 space-y-3">
@@ -109,8 +125,8 @@ export function HelpPage() {
                 predictions for upcoming matches.
               </li>
               <li>
-                Visit <span className="font-semibold text-text-primary">Games</span> to earn extra
-                points from mini games.
+                Visit <span className="font-semibold text-text-primary">Games</span> to earn G$ from
+                mini games.
               </li>
               <li>
                 Track your rank on the{' '}
@@ -118,6 +134,42 @@ export function HelpPage() {
                 tournament unfolds.
               </li>
             </ol>
+          </section>
+
+          <section className="mt-6">
+            <h2 className="border-b border-accent-yellow/30 pb-2 text-sm font-bold uppercase tracking-wide text-text-primary">
+              G$ (GoodDollar)
+            </h2>
+            <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed text-text-secondary">
+              <li>
+                There are no points any more: games and predictions pay G$, a token on Celo. Claim
+                what you earn on your Profile once you have {MIN_CLAIM} G$.
+              </li>
+              <li>
+                Energy for mini games is paid with G$, or with a stablecoin when you have no G$.
+                Match predictions are free.
+              </li>
+              <li>
+                Get G$ by converting USDT, USDC or USDm: tap your G$ balance at the top, pick an
+                amount, then confirm two transactions (a deposit, then a claim). $1 ={' '}
+                {Number(GD_PER_USD_BUY).toLocaleString('en-US')} G$.
+              </li>
+              <li>
+                You can sell G$ back to a stablecoin at{' '}
+                {Number(GD_PER_USD_SELL).toLocaleString('en-US')} G$ = $1. Keep about $0.01 of
+                stablecoin in your wallet for network fees.
+              </li>
+            </ul>
+            <button
+              type="button"
+              onClick={() => {
+                setGuideOpen(true);
+              }}
+              className="mt-3 inline-flex items-center gap-2 rounded-xl border border-border-default bg-bg-elevated px-4 py-2.5 text-sm font-semibold text-text-primary hover:border-border-strong"
+            >
+              <BookOpen className="h-4 w-4" />
+              Open the G$ guide
+            </button>
           </section>
 
           <section className="mt-6">
@@ -153,6 +205,19 @@ export function HelpPage() {
           </section>
         </div>
       </main>
+      <GdGuideModal
+        open={guideOpen}
+        onClose={() => {
+          setGuideOpen(false);
+        }}
+        onGetGd={
+          authStatus === 'signed_in'
+            ? () => {
+                navigate('/get-gd');
+              }
+            : undefined
+        }
+      />
     </div>
   );
 }

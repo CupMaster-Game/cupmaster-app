@@ -4,6 +4,7 @@ import { cors } from 'hono/cors';
 import config from '../config.ts';
 import { authRoutes } from './routes/auth.ts';
 import { competitionsRoutes } from './routes/competitions.ts';
+import { convertRoutes } from './routes/convert.ts';
 import { fixturesRoutes } from './routes/fixtures.ts';
 import { gameRoutes } from './routes/game.ts';
 import { leaderboardRoutes } from './routes/leaderboard.ts';
@@ -24,6 +25,7 @@ const app = new Hono()
   .route('/game', gameRoutes)
   .route('/purchase', purchaseRoutes)
   .route('/user_claims', userClaimsRoutes)
+  .route('/convert', convertRoutes)
   .route('/leaderboard', leaderboardRoutes)
   .route('/teams', teamsRoutes)
   .route('/competitions', competitionsRoutes)
