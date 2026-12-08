@@ -12,6 +12,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     pnpm install --frozen-lockfile --prod
 
 COPY src ./src
+COPY scripts ./scripts
 
 USER node
 EXPOSE 3000
