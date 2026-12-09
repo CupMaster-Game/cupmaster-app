@@ -11,6 +11,7 @@ import { leaderboardRoutes } from './routes/leaderboard.ts';
 import { predictionsRoutes } from './routes/predictions.ts';
 import { purchaseRoutes } from './routes/purchase.ts';
 import { standingsRoutes } from './routes/standings.ts';
+import { statsRoutes } from './routes/stats.ts';
 import { teamsRoutes } from './routes/teams.ts';
 import { checkUserRoute, userRoutes } from './routes/user.ts';
 import { userClaimsRoutes } from './routes/userClaims.ts';
@@ -31,7 +32,8 @@ const app = new Hono()
   .route('/competitions', competitionsRoutes)
   .route('/standings', standingsRoutes)
   .route('/fixtures', fixturesRoutes)
-  .route('/predictions', predictionsRoutes);
+  .route('/predictions', predictionsRoutes)
+  .route('/stats', statsRoutes);
 
 // Export the app type for use with hono/client on the frontend:
 //   import { hc } from 'hono/client'

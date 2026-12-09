@@ -211,3 +211,10 @@ export const TOURNAMENT_PAYOUT_TOKEN_ID: PaymentTokenId = GD_TOKEN_ID;
 // If the pool is below this, the tournament's revenue rolls over to the next
 // tournament's inherited_revenue.
 export const MIN_PAYOUT_THRESHOLD_USD = '2';
+
+// ---------------------------------------------------------------------------
+// Public stats (GET /stats)
+// ---------------------------------------------------------------------------
+
+// G$ integration start day (UTC). All dashboard stats are counted from here.
+export const STATS_START_DATE = '2026-12-08';
