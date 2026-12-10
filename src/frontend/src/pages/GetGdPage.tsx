@@ -246,7 +246,7 @@ export function GetGdPage() {
           balance={balances[fromId]}
           onSelectStable={direction === 'buy' ? setStableChoice : undefined}
         >
-          <div className="relative min-w-0 max-w-[11rem] flex-1">
+          <div className="relative min-w-[5.5rem] max-w-[11rem] flex-1">
             <select
               aria-label={`Amount in ${from.symbol}`}
               value={pack?.itemId}
@@ -290,7 +290,7 @@ export function GetGdPage() {
         >
           <span
             className={cn(
-              'flex-1 truncate py-1.5 text-2xl font-extrabold',
+              'min-w-[5.5rem] flex-1 truncate py-1.5 text-2xl font-extrabold',
               amountError ? 'text-text-faint' : 'text-text-primary'
             )}
           >
@@ -391,10 +391,12 @@ function TokenBox({
           {token.symbol}
         </span>
       </div>
-      <div className="flex items-center gap-2">
+      {/* The amount keeps its width; on narrow phones the stablecoin buttons
+          move to a second line instead of covering it. */}
+      <div className="flex flex-wrap items-center gap-2">
         {children}
         {onSelectStable ? (
-          <div className="ml-auto flex gap-1" role="radiogroup" aria-label={`${label} stablecoin`}>
+          <div className="ml-auto flex flex-wrap gap-1" role="radiogroup" aria-label={`${label} stablecoin`}>
             {STABLE_TOKEN_IDS.map((id) => (
               <button
                 key={id}

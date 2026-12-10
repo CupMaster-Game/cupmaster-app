@@ -1,5 +1,5 @@
 import { api, getAuthedApi, tokenKey } from '@/lib/api';
-import type { PendingClaim } from '@/types';
+import type { ClaimedReward, PendingClaim } from '@/types';
 import { useWalletInfo } from '@reown/appkit/react';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useAccount, useWalletClient } from 'wagmi';
@@ -29,6 +29,8 @@ export interface AuthedUser {
     global_rank: number | null;
   };
   pending_claims: PendingClaim[];
+  // Newest first. Missing while an older backend is still running.
+  claimed_rewards?: ClaimedReward[];
   // Earned G$, as G$ wei strings (backend db/earnings.ts UserEarnings).
   earnings: {
     earned: string;

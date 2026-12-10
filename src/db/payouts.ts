@@ -13,6 +13,15 @@ export interface PendingPayoutRow {
   signature: string;
 }
 
+export interface ClaimedRewardRow {
+  payout_id: string;
+  payout_type: string;
+  amount: string;
+  payment_token: number;
+  /** Block time of the claim transaction. */
+  claimed_at: Date;
+}
+
 export interface PayoutForClaimRow {
   payout_id: string;
   user_id: string;
@@ -32,6 +41,24 @@ export async function getPendingPayouts(userId: string): Promise<PendingPayoutRo
     WHERE  p.user_id = ${userId}
       AND  NOT EXISTS (SELECT 1 FROM user_claims c WHERE c.payout_id = p.payout_id)
     ORDER BY p.payout_id
+  `;
+}
+
+/**
+ * The user's most recently claimed rewards, newest first: tournament rewards
+ * and claimed earned G$. Conversions are left out; they are the user's own
+ * money changing token, not a reward.
+ */
+export async function getClaimedRewards(userId: string, limit = 5): Promise<ClaimedRewardRow[]> {
+  return sql<ClaimedRewardRow[]>`
+    SELECT p.payout_id, p.payout_type, p.amount, p.payment_token, t.tx_time AS claimed_at
+    FROM   user_payouts p
+    JOIN   user_claims c ON c.payout_id = p.payout_id
+    JOIN   user_transactions t ON t.transaction_id = c.claim_transaction_id
+    WHERE  p.user_id = ${userId}
+      AND  p.payout_type IN ('tournament_reward', 'earnings')
+    ORDER BY t.tx_time DESC, p.payout_id DESC
+    LIMIT  ${limit}
   `;
 }
 

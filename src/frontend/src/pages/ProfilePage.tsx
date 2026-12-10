@@ -1,8 +1,10 @@
 import { BadgeRow } from '@/components/profile/BadgeRow';
+import { ClaimedRewards } from '@/components/profile/ClaimedRewards';
 import { EarningsCard } from '@/components/profile/EarningsCard';
 import { EditProfileModal } from '@/components/profile/EditProfileModal';
 import { PendingClaims } from '@/components/profile/PendingClaims';
 import { ProfileHeader } from '@/components/profile/ProfileHeader';
+import { WalletBalanceCard } from '@/components/profile/WalletBalanceCard';
 import { Card } from '@/components/ui/Card';
 import { BADGE_LADDERS } from '@/data/user';
 import { useAuth } from '@/hooks/useAuth';
@@ -44,6 +46,8 @@ export function ProfilePage() {
         }}
       />
 
+      <WalletBalanceCard />
+
       <Card>
         <div className="grid grid-cols-2 divide-x divide-border-subtle">
           <MiniStat
@@ -73,6 +77,7 @@ export function ProfilePage() {
           </div>
         </div>
         <PendingClaims />
+        <ClaimedRewards />
       </section>
 
       <section className="space-y-3 hidden">

@@ -3,7 +3,7 @@ import { validator } from 'hono/validator';
 import { z } from 'zod';
 import { claimEarnings, getUserEarnings } from '../../db/earnings.ts';
 import { getCachedLeaderboards } from '../../db/leaderboard.ts';
-import { getPendingPayouts } from '../../db/payouts.ts';
+import { getClaimedRewards, getPendingPayouts } from '../../db/payouts.ts';
 import {
   findUserIdByAddress,
   getUserEnergies,
@@ -17,13 +17,15 @@ import { nameSchema } from './auth.ts';
 
 const getCachedUserResponse = makeSmartCached(
   async (userId: string) => {
-    const [user, inventory, pendingClaims, leaderboards, earnings] = await Promise.all([
-      getUserWithNumbers(userId),
-      getUserInventory(userId),
-      getPendingPayouts(userId),
-      getCachedLeaderboards(),
-      getUserEarnings(userId),
-    ]);
+    const [user, inventory, pendingClaims, claimedRewards, leaderboards, earnings] =
+      await Promise.all([
+        getUserWithNumbers(userId),
+        getUserInventory(userId),
+        getPendingPayouts(userId),
+        getClaimedRewards(userId),
+        getCachedLeaderboards(),
+        getUserEarnings(userId),
+      ]);
     if (!user) return null;
 
     const overall = leaderboards?.overall ?? [];
@@ -46,6 +48,8 @@ const getCachedUserResponse = makeSmartCached(
       inventory,
       // Every signed, unclaimed payout (rewards, conversions, earnings).
       pending_claims: pendingClaims,
+      // The last few rewards the user has already claimed.
+      claimed_rewards: claimedRewards,
       // Earned G$ (G$ wei strings): see db/earnings.ts.
       earnings,
     };

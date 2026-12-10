@@ -170,3 +170,16 @@ export interface PendingClaim {
   payment_token: number;
   signature: string;
 }
+
+// Mirror of the backend ClaimedRewardRow (GET /user → claimed_rewards): a
+// tournament reward or earned G$ the user has already claimed.
+export interface ClaimedReward {
+  payout_id: string;
+  payout_type: string;
+  // Token amount in the payment token's smallest unit (stringified bigint).
+  amount: string;
+  // Key into PAYMENT_TOKENS.
+  payment_token: number;
+  // ISO time of the claim transaction.
+  claimed_at: string;
+}
